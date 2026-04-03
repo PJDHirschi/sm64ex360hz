@@ -9,10 +9,11 @@ void bhv_water_air_bubble_init(void) {
 
 void bhv_water_air_bubble_loop(void) {
     s32 i;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     o->header.gfx.scale[0] = sins(o->oWaterObjUnkF4) * 0.5 + 4.0;
     o->header.gfx.scale[1] = -sins(o->oWaterObjUnkF4) * 0.5 + 4.0;
     o->oWaterObjUnkF4 += 0x400;
-    if (o->oTimer < 30) {
+    if (nextTimer < 30) {
         cur_obj_become_intangible();
         o->oPosY += 3.0f;
     } else {
@@ -23,7 +24,7 @@ void bhv_water_air_bubble_loop(void) {
     }
     o->oPosX += random_float() * 4.0f - 2.0f;
     o->oPosZ += random_float() * 4.0f - 2.0f;
-    if (o->oInteractStatus & INT_STATUS_INTERACTED || o->oTimer > 200) {
+    if (o->oInteractStatus & INT_STATUS_INTERACTED || nextTimer > 200) {
         cur_obj_play_sound_2(SOUND_GENERAL_QUIET_BUBBLE);
         obj_mark_for_deletion(o);
         for (i = 0; i < 30; i++)

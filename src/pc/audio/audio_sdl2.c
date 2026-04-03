@@ -5,6 +5,7 @@
 #include "audio_api.h"
 
 static SDL_AudioDeviceID dev;
+static int sDesiredBufferedSamples = 1536;
 
 static bool audio_sdl_init(void) {
     if (SDL_Init(SDL_INIT_AUDIO) != 0) {
@@ -17,13 +18,14 @@ static bool audio_sdl_init(void) {
     want.freq = 32000;
     want.format = AUDIO_S16SYS;
     want.channels = 2;
-    want.samples = 512;
+    want.samples = 1024;
     want.callback = NULL;
     dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (dev == 0) {
         fprintf(stderr, "SDL_OpenAudio error: %s\n", SDL_GetError());
         return false;
     }
+    sDesiredBufferedSamples = have.samples * 3;
     SDL_PauseAudioDevice(dev, 0);
     return true;
 }
@@ -33,12 +35,12 @@ static int audio_sdl_buffered(void) {
 }
 
 static int audio_sdl_get_desired_buffered(void) {
-    return 1100;
+    return sDesiredBufferedSamples;
 }
 
 static void audio_sdl_play(const uint8_t *buf, size_t len) {
-    if (audio_sdl_buffered() < 6000) {
-        // Don't fill the audio buffer too much in case this happens
+    if (audio_sdl_buffered() < sDesiredBufferedSamples * 4) {
+        // Keep enough queued audio to avoid underruns without letting latency balloon.
         SDL_QueueAudio(dev, buf, len);
     }
 }
@@ -47,6 +49,7 @@ static void audio_sdl_shutdown(void)
 {
     if (SDL_WasInit(SDL_INIT_AUDIO)) {
         if (dev != 0) {
+            SDL_ClearQueuedAudio(dev);
             SDL_CloseAudioDevice(dev);
             dev = 0;
         }

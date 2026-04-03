@@ -71,8 +71,9 @@ void transfer_bully_speed(struct BullyCollisionData *obj1, struct BullyCollision
     //! Bully battery
 }
 
-BAD_RETURN(s32) init_bully_collision_data(struct BullyCollisionData *data, f32 posX, f32 posZ,
-                               f32 forwardVel, s16 yaw, f32 conversionRatio, f32 radius) {
+BAD_RETURN(s32)
+init_bully_collision_data(struct BullyCollisionData *data, f32 posX, f32 posZ, f32 forwardVel, s16 yaw,
+                          f32 conversionRatio, f32 radius) {
     if (forwardVel < 0.0f) {
         forwardVel *= -1.0f;
         yaw += 0x8000;
@@ -89,7 +90,7 @@ BAD_RETURN(s32) init_bully_collision_data(struct BullyCollisionData *data, f32 p
 void mario_bonk_reflection(struct MarioState *m, u32 negateSpeed) {
     if (m->wall != NULL) {
         s16 wallAngle = atan2s(m->wall->normal.z, m->wall->normal.x);
-        m->faceAngle[1] = wallAngle - (s16)(m->faceAngle[1] - wallAngle);
+        m->faceAngle[1] = wallAngle - (s16) (m->faceAngle[1] - wallAngle);
 
         play_sound((m->flags & MARIO_METAL_CAP) ? SOUND_ACTION_METAL_BONK : SOUND_ACTION_BONK,
                    m->marioObj->header.gfx.cameraToObject);
@@ -172,14 +173,15 @@ u32 mario_push_off_steep_floor(struct MarioState *m, u32 action, u32 actionArg) 
 u32 mario_update_moving_sand(struct MarioState *m) {
     struct Surface *floor = m->floor;
     s32 floorType = floor->type;
+    f32 deltaFrames = mario_get_delta_frames();
 
     if (floorType == SURFACE_DEEP_MOVING_QUICKSAND || floorType == SURFACE_SHALLOW_MOVING_QUICKSAND
         || floorType == SURFACE_MOVING_QUICKSAND || floorType == SURFACE_INSTANT_MOVING_QUICKSAND) {
         s16 pushAngle = floor->force << 8;
         f32 pushSpeed = sMovingSandSpeeds[floor->force >> 8];
 
-        m->vel[0] += pushSpeed * sins(pushAngle);
-        m->vel[2] += pushSpeed * coss(pushAngle);
+        m->vel[0] += pushSpeed * deltaFrames * sins(pushAngle);
+        m->vel[2] += pushSpeed * deltaFrames * coss(pushAngle);
 
         return 1;
     }
@@ -189,6 +191,7 @@ u32 mario_update_moving_sand(struct MarioState *m) {
 
 u32 mario_update_windy_ground(struct MarioState *m) {
     struct Surface *floor = m->floor;
+    f32 deltaFrames = mario_get_delta_frames();
 
     if (floor->type == SURFACE_HORIZONTAL_WIND) {
         f32 pushSpeed;
@@ -208,8 +211,8 @@ u32 mario_update_windy_ground(struct MarioState *m) {
             pushSpeed = 3.2f + (gGlobalTimer % 4);
         }
 
-        m->vel[0] += pushSpeed * sins(pushAngle);
-        m->vel[2] += pushSpeed * coss(pushAngle);
+        m->vel[0] += pushSpeed * deltaFrames * sins(pushAngle);
+        m->vel[2] += pushSpeed * deltaFrames * coss(pushAngle);
 
 #if VERSION_JP
         play_sound(SOUND_ENV_WIND2, m->marioObj->header.gfx.cameraToObject);
@@ -500,7 +503,7 @@ s32 perform_air_quarter_step(struct MarioState *m, Vec3f intendedPos, u32 stepAr
     return AIR_STEP_NONE;
 }
 
-void apply_twirl_gravity(struct MarioState *m) {
+void apply_twirl_gravity(struct MarioState *m, f32 deltaTime) {
     f32 terminalVelocity;
     f32 heaviness = 1.0f;
 
@@ -510,7 +513,8 @@ void apply_twirl_gravity(struct MarioState *m) {
 
     terminalVelocity = -75.0f * heaviness;
 
-    m->vel[1] -= 4.0f * heaviness;
+    // 4.0f per simulation step at 30 Hz.
+    m->vel[1] -= 120.0f * heaviness * deltaTime;
     if (m->vel[1] < terminalVelocity) {
         m->vel[1] = terminalVelocity;
     }
@@ -532,48 +536,55 @@ u32 should_strengthen_gravity_for_jump_ascent(struct MarioState *m) {
     return FALSE;
 }
 
-void apply_gravity(struct MarioState *m) {
+void apply_gravity(struct MarioState *m, f32 deltaTime) {
     if (m->action == ACT_TWIRLING && m->vel[1] < 0.0f) {
-        apply_twirl_gravity(m);
+        apply_twirl_gravity(m, deltaTime);
     } else if (m->action == ACT_SHOT_FROM_CANNON) {
-        m->vel[1] -= 1.0f;
+        // 1.0f per simulation step at 30 Hz.
+        m->vel[1] -= 1.0f * FRAMES_PER_SECOND * deltaTime;
         if (m->vel[1] < -75.0f) {
             m->vel[1] = -75.0f;
         }
     } else if (m->action == ACT_LONG_JUMP || m->action == ACT_SLIDE_KICK
                || m->action == ACT_BBH_ENTER_SPIN) {
-        m->vel[1] -= 2.0f;
+        // 2.0f per simulation step at 30 Hz.
+        m->vel[1] -= 2.0f * FRAMES_PER_SECOND * deltaTime;
         if (m->vel[1] < -75.0f) {
             m->vel[1] = -75.0f;
         }
     } else if (m->action == ACT_LAVA_BOOST || m->action == ACT_FALL_AFTER_STAR_GRAB) {
-        m->vel[1] -= 3.2f;
+        // 3.2f per simulation step at 30 Hz.
+        m->vel[1] -= 3.2f * FRAMES_PER_SECOND * deltaTime;
         if (m->vel[1] < -65.0f) {
             m->vel[1] = -65.0f;
         }
     } else if (m->action == ACT_GETTING_BLOWN) {
-        m->vel[1] -= m->unkC4;
+        m->vel[1] -= m->unkC4 * deltaTime * FRAMES_PER_SECOND;
         if (m->vel[1] < -75.0f) {
             m->vel[1] = -75.0f;
         }
     } else if (should_strengthen_gravity_for_jump_ascent(m)) {
         m->vel[1] /= 4.0f;
     } else if (m->action & ACT_FLAG_METAL_WATER) {
-        m->vel[1] -= 1.6f;
+        // 1.6f per simulation step at 30 Hz.
+        m->vel[1] -= 1.6f * FRAMES_PER_SECOND * deltaTime;
         if (m->vel[1] < -16.0f) {
             m->vel[1] = -16.0f;
         }
     } else if ((m->flags & MARIO_WING_CAP) && m->vel[1] < 0.0f && (m->input & INPUT_A_DOWN)) {
         m->marioBodyState->wingFlutter = TRUE;
 
-        m->vel[1] -= 2.0f;
+        // 2.0f per simulation step at 30 Hz.
+        m->vel[1] -= 2.0f * FRAMES_PER_SECOND * deltaTime;
         if (m->vel[1] < -37.5f) {
-            if ((m->vel[1] += 4.0f) > -37.5f) {
+            // 4.0f per simulation step at 30 Hz.
+            if ((m->vel[1] += 4.0f * FRAMES_PER_SECOND * deltaTime) > -37.5f) {
                 m->vel[1] = -37.5f;
             }
         }
     } else {
-        m->vel[1] -= 4.0f;
+        // Slightly firmer than stock to avoid an overly floaty feel with uncapped rendering.
+        m->vel[1] -= 4.25f * FRAMES_PER_SECOND * deltaTime;
         if (m->vel[1] < -75.0f) {
             m->vel[1] = -75.0f;
         }
@@ -644,7 +655,7 @@ s32 perform_air_step(struct MarioState *m, u32 stepArg) {
     m->terrainSoundAddend = mario_get_terrain_sound_addend(m);
 
     if (m->action != ACT_FLYING) {
-        apply_gravity(m);
+        apply_gravity(m, gDeltaTime);
     }
     apply_vertical_wind(m);
 

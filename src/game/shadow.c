@@ -543,7 +543,7 @@ s8 correct_shadow_solidity_for_animations(s32 isLuigi, u8 initialSolidity, struc
             break;
     }
 
-    animFrame = player->header.gfx.unk38.animFrame;
+    animFrame = geo_get_interpolated_object_anim_frame(player);
     switch (player->header.gfx.unk38.animID) {
         case MARIO_ANIM_IDLE_ON_LEDGE:
             ret = SHADOW_SOLIDITY_NO_SHADOW;

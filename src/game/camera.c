@@ -32,6 +32,74 @@
 
 #define CBUTTON_MASK (U_CBUTTONS | D_CBUTTONS | L_CBUTTONS | R_CBUTTONS)
 
+static f32 camera_time_step_seconds(void) {
+    if (gDeltaTime > 0.0f) {
+        return gDeltaTime;
+    }
+
+    return FRAME_TO_SECONDS(1);
+}
+
+static f32 camera_time_step_frames(void) {
+    return game_time_seconds_to_frames(camera_time_step_seconds());
+}
+
+static s16 camera_scaled_s16_step(s16 current, s16 target, f32 timeLeftSeconds) {
+    s32 diff = target - current;
+    s32 step;
+    f32 framesLeft = game_time_seconds_to_frames(timeLeftSeconds);
+
+    if (diff == 0) {
+        return 0;
+    }
+
+    if (framesLeft <= 1.0f) {
+        step = abs(diff);
+    } else {
+        step = (s32) (abs(diff) / framesLeft);
+        if (step <= 0) {
+            step = 1;
+        }
+    }
+
+    if (step > 0x7FFF) {
+        step = 0x7FFF;
+    }
+
+    return (s16) step;
+}
+
+static f32 camera_scaled_f32_step(f32 current, f32 target, f32 timeLeftSeconds) {
+    f32 absDiff = ABS(target - current);
+    f32 framesLeft = game_time_seconds_to_frames(timeLeftSeconds);
+
+    if (absDiff <= 0.0f) {
+        return 0.0f;
+    }
+
+    if (framesLeft <= 1.0f) {
+        return absDiff;
+    }
+
+    return absDiff / framesLeft;
+}
+
+static f32 camera_transition_progress_seconds(f32 elapsedSeconds, f32 durationSeconds) {
+    if (durationSeconds <= 0.0f) {
+        return 1.0f;
+    }
+
+    if (elapsedSeconds <= 0.0f) {
+        return 0.0f;
+    }
+
+    if (elapsedSeconds >= durationSeconds) {
+        return 1.0f;
+    }
+
+    return elapsedSeconds / durationSeconds;
+}
+
 /**
  * @file camera.c
  * Implements the camera system, including C-button input, camera modes, camera triggers, and cutscenes.
@@ -2695,20 +2763,21 @@ void move_mario_head_c_up(UNUSED struct Camera *c) {
 void move_into_c_up(struct Camera *c) {
     struct LinearTransitionPoint *start = &sModeInfo.transitionStart;
     struct LinearTransitionPoint *end = &sModeInfo.transitionEnd;
-
-    f32 dist  = end->dist  - start->dist;
-    s16 pitch = end->pitch - start->pitch;
-    s16 yaw   = end->yaw   - start->yaw;
+    f32 progress = camera_transition_progress_seconds(sModeInfo.elapsedSeconds,
+                                                      sModeInfo.durationSeconds);
+    f32 dist;
+    s16 pitch;
+    s16 yaw;
 
     // Linearly interpolate from start to end position's polar coordinates
-    dist  = start->dist  + dist  * sModeInfo.frame / sModeInfo.max;
-    pitch = start->pitch + pitch * sModeInfo.frame / sModeInfo.max;
-    yaw   = start->yaw   + yaw   * sModeInfo.frame / sModeInfo.max;
+    dist  = start->dist  + (end->dist - start->dist) * progress;
+    pitch = start->pitch + (s16) ((end->pitch - start->pitch) * progress);
+    yaw   = start->yaw   + (s16) ((end->yaw - start->yaw) * progress);
 
     // Linearly interpolate the focus from start to end
-    c->focus[0] = start->focus[0] + (end->focus[0] - start->focus[0]) * sModeInfo.frame / sModeInfo.max;
-    c->focus[1] = start->focus[1] + (end->focus[1] - start->focus[1]) * sModeInfo.frame / sModeInfo.max;
-    c->focus[2] = start->focus[2] + (end->focus[2] - start->focus[2]) * sModeInfo.frame / sModeInfo.max;
+    c->focus[0] = start->focus[0] + (end->focus[0] - start->focus[0]) * progress;
+    c->focus[1] = start->focus[1] + (end->focus[1] - start->focus[1]) * progress;
+    c->focus[2] = start->focus[2] + (end->focus[2] - start->focus[2]) * progress;
 
     vec3f_add(c->focus, sMarioCamState->pos);
     vec3f_set_dist_and_angle(c->focus, c->pos, dist, pitch, yaw);
@@ -2716,8 +2785,12 @@ void move_into_c_up(struct Camera *c) {
     sMarioCamState->headRotation[0] = 0;
     sMarioCamState->headRotation[1] = 0;
 
+    sModeInfo.elapsedSeconds += camera_time_step_seconds();
+    sModeInfo.frame = (s16) game_time_seconds_to_frames(sModeInfo.elapsedSeconds);
+
     // Finished zooming in
-    if (++sModeInfo.frame == sModeInfo.max) {
+    if (sModeInfo.elapsedSeconds >= sModeInfo.durationSeconds) {
+        sModeInfo.elapsedSeconds = sModeInfo.durationSeconds;
         gCameraMovementFlags &= ~CAM_MOVING_INTO_MODE;
     }
 }
@@ -2812,6 +2885,8 @@ void transition_next_state(UNUSED struct Camera *c, s16 frames) {
     if (!(sStatusFlags & CAM_FLAG_FRAME_AFTER_CAM_INIT)) {
         sStatusFlags |= (CAM_FLAG_START_TRANSITION | CAM_FLAG_TRANSITION_OUT_OF_C_UP);
         sModeTransition.framesLeft = frames;
+        sModeTransition.duration = game_time_frames_to_seconds(frames);
+        sModeTransition.timeLeft = sModeTransition.duration;
     }
 }
 
@@ -2879,6 +2954,11 @@ void set_camera_mode(struct Camera *c, s16 mode, s16 frames) {
         sModeInfo.lastMode = c->mode;
         sModeInfo.max = frames;
         sModeInfo.frame = 1;
+        sModeInfo.durationSeconds = game_time_frames_to_seconds(frames);
+        if (sModeInfo.durationSeconds <= 0.0f) {
+            sModeInfo.durationSeconds = camera_time_step_seconds();
+        }
+        sModeInfo.elapsedSeconds = camera_time_step_seconds();
 
         c->mode = sModeInfo.newMode;
         gLakituState.mode = c->mode;
@@ -3267,6 +3347,10 @@ void reset_camera(struct Camera *c) {
     sCButtonsPressed = 0;
     vec3f_copy(sModeTransition.marioPos, sMarioCamState->pos);
     sModeTransition.framesLeft = 0;
+    sModeTransition.timeLeft = 0.0f;
+    sModeTransition.duration = 0.0f;
+    sModeInfo.durationSeconds = 0.0f;
+    sModeInfo.elapsedSeconds = 0.0f;
     unused8032CFCC = -1;
     unused8032CFC8 = -1;
     gCameraMovementFlags = 0;
@@ -4153,10 +4237,19 @@ void approach_vec3s_asymptotic(Vec3s current, Vec3s target, s16 xMul, s16 yMul, 
 
 s32 camera_approach_s16_symmetric_bool(s16 *current, s16 target, s16 increment) {
     s16 dist = target - *current;
+    s32 scaledIncrement;
 
     if (increment < 0) {
         increment = -1 * increment;
     }
+    scaledIncrement = (s32) (increment * camera_time_step_frames());
+    if (scaledIncrement <= 0 && increment > 0) {
+        scaledIncrement = 1;
+    }
+    if (scaledIncrement > 0x7FFF) {
+        scaledIncrement = 0x7FFF;
+    }
+    increment = (s16) scaledIncrement;
     if (dist > 0) {
         dist -= increment;
         if (dist >= 0) {
@@ -4227,6 +4320,7 @@ s32 camera_approach_f32_symmetric_bool(f32 *current, f32 target, f32 increment) 
     if (increment < 0) {
         increment = -1 * increment;
     }
+    increment *= camera_time_step_frames();
     if (dist > 0) {
         dist -= increment;
         if (dist > 0) {
@@ -5444,8 +5538,7 @@ s16 next_lakitu_state(Vec3f newPos, Vec3f newFoc, Vec3f curPos, Vec3f curFoc,
     s16 goalYaw;
     UNUSED s16 unusedPitch;
     UNUSED s16 unusedYaw;
-    f32 distTimer = sModeTransition.framesLeft;
-    s16 angleTimer = sModeTransition.framesLeft;
+    f32 transitionTimeLeft = sModeTransition.timeLeft;
     UNUSED s16 inTransition = 0;
     Vec3f nextPos;
     Vec3f nextFoc;
@@ -5476,13 +5569,13 @@ s16 next_lakitu_state(Vec3f newPos, Vec3f newFoc, Vec3f curPos, Vec3f curFoc,
     }
 
     // Transition from the last mode to the current one
-    if (sModeTransition.framesLeft > 0) {
+    if (sModeTransition.timeLeft > 0.0f) {
         inTransition = 1;
 
         vec3f_get_dist_and_angle(curFoc, curPos, &goalDist, &goalPitch, &goalYaw);
-        distVelocity = ABS(goalDist - sModeTransition.posDist) / distTimer;
-        pitchVelocity = ABS(goalPitch - sModeTransition.posPitch) / angleTimer;
-        yawVelocity = ABS(goalYaw - sModeTransition.posYaw) / angleTimer;
+        distVelocity = camera_scaled_f32_step(sModeTransition.posDist, goalDist, transitionTimeLeft);
+        pitchVelocity = camera_scaled_s16_step(sModeTransition.posPitch, goalPitch, transitionTimeLeft);
+        yawVelocity = camera_scaled_s16_step(sModeTransition.posYaw, goalYaw, transitionTimeLeft);
 
         camera_approach_f32_symmetric_bool(&sModeTransition.posDist, goalDist, distVelocity);
         camera_approach_s16_symmetric_bool(&sModeTransition.posYaw, goalYaw, yawVelocity);
@@ -5491,9 +5584,9 @@ s16 next_lakitu_state(Vec3f newPos, Vec3f newFoc, Vec3f curPos, Vec3f curFoc,
                                  sModeTransition.posYaw);
 
         vec3f_get_dist_and_angle(curPos, curFoc, &goalDist, &goalPitch, &goalYaw);
-        pitchVelocity = sModeTransition.focPitch / (s16) sModeTransition.framesLeft;
-        yawVelocity = sModeTransition.focYaw / (s16) sModeTransition.framesLeft;
-        distVelocity = sModeTransition.focDist / sModeTransition.framesLeft;
+        pitchVelocity = camera_scaled_s16_step(sModeTransition.focPitch, goalPitch, transitionTimeLeft);
+        yawVelocity = camera_scaled_s16_step(sModeTransition.focYaw, goalYaw, transitionTimeLeft);
+        distVelocity = camera_scaled_f32_step(sModeTransition.focDist, 0.0f, transitionTimeLeft);
 
         camera_approach_s16_symmetric_bool(&sModeTransition.focPitch, goalPitch, pitchVelocity);
         camera_approach_s16_symmetric_bool(&sModeTransition.focYaw, goalYaw, yawVelocity);
@@ -5513,9 +5606,15 @@ s16 next_lakitu_state(Vec3f newPos, Vec3f newFoc, Vec3f curPos, Vec3f curFoc,
             }
             f32_find_wall_collision(&newPos[0], &newPos[1], &newPos[2], 0.f, 100.f);
         }
-        sModeTransition.framesLeft--;
+        sModeTransition.timeLeft -= camera_time_step_seconds();
+        if (sModeTransition.timeLeft < 0.0f) {
+            sModeTransition.timeLeft = 0.0f;
+        }
+        sModeTransition.framesLeft = (s32) game_time_seconds_to_frames(sModeTransition.timeLeft);
         yaw = calculate_yaw(newFoc, newPos);
     } else {
+        sModeTransition.timeLeft = 0.0f;
+        sModeTransition.framesLeft = 0;
         sModeTransition.posDist = 0.f;
         sModeTransition.posPitch = 0;
         sModeTransition.posYaw = 0;
@@ -5528,6 +5627,8 @@ s16 next_lakitu_state(Vec3f newPos, Vec3f newFoc, Vec3f curPos, Vec3f curFoc,
 static UNUSED void stop_transitional_movement(void) {
     sStatusFlags &= ~(CAM_FLAG_START_TRANSITION | CAM_FLAG_TRANSITION_OUT_OF_C_UP);
     sModeTransition.framesLeft = 0;
+    sModeTransition.timeLeft = 0.0f;
+    sModeTransition.duration = 0.0f;
 }
 
 /**

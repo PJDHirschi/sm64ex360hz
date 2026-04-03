@@ -179,6 +179,7 @@ static void homing_amp_give_up_loop(void) {
 static void amp_attack_cooldown_loop(void) {
     // Turn intangible and wait for 90 frames before chasing Mario again after hitting him.
     o->header.gfx.unk38.animFrame += 2;
+    obj_sync_anim_frame_assist(o);
     o->oForwardVel = 0;
 
     cur_obj_become_intangible();

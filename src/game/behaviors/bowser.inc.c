@@ -459,6 +459,8 @@ s32 bowser_land(void) {
         spawn_mist_particles_variable(0, 0, 60.0f);
         cur_obj_init_animation_with_sound(8);
         o->header.gfx.unk38.animFrame = 0;
+        obj_sync_anim_frame_assist(o);
+        obj_sync_anim_frame_assist(o);
         cur_obj_start_cam_event(o, CAM_EVENT_BOWSER_JUMP);
         if (BITDW) {
             if (o->oDistanceToMario < 850.0f)

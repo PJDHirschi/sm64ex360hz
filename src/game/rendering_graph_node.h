@@ -29,5 +29,16 @@ extern u16 gAreaUpdateCounter;
 
 void geo_process_node_and_siblings(struct GraphNode *firstNode);
 void geo_process_root(struct GraphNodeRoot *node, Vp *b, Vp *c, s32 clearColor);
+void geo_prepare_frame_interpolation(void);
+void geo_capture_current_mario_root_state(void);
+void geo_sync_animation_frame_assists(void);
+void geo_finalize_animation_states(void);
+void geo_advance_render_animation_time(f32 renderDeltaFrames);
+void geo_sync_visual_animation_state(struct GraphNodeObject_sub *animInfo);
+s16 geo_get_prev_object_anim_frame(struct Object *obj);
+s16 geo_get_interpolated_object_anim_frame(struct Object *obj);
+s32 geo_get_prev_object_anim_state(struct Object *obj);
+void geo_sync_object_interpolation_state(struct Object *obj);
+void geo_get_interpolated_camera(Vec3f outPos, Vec3f outFocus, s16 *outRoll);
 
 #endif // RENDERING_GRAPH_NODE_H

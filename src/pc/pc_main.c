@@ -95,19 +95,17 @@ void produce_one_frame(void) {
     thread6_rumble_loop(NULL);
 
     int samples_left = audio_api->buffered();
-    u32 num_audio_samples = samples_left < audio_api->get_desired_buffered() ? SAMPLES_HIGH : SAMPLES_LOW;
-    //printf("Audio samples: %d %u\n", samples_left, num_audio_samples);
-    s16 audio_buffer[SAMPLES_HIGH * 2 * 2];
-    for (int i = 0; i < 2; i++) {
-        /*if (audio_cnt-- == 0) {
-            audio_cnt = 2;
-        }
-        u32 num_audio_samples = audio_cnt < 2 ? 528 : 544;*/
-        create_next_audio_buffer(audio_buffer + i * (num_audio_samples * 2), num_audio_samples);
-    }
-    //printf("Audio samples before submitting: %d\n", audio_api->buffered());
+    int desired_samples = audio_api->get_desired_buffered();
+    s16 audio_buffer[SAMPLES_HIGH * 2];
 
-    audio_api->play((u8 *)audio_buffer, 2 * num_audio_samples * 4);
+    while (samples_left < desired_samples) {
+        u32 num_audio_samples =
+            (desired_samples - samples_left) > SAMPLES_LOW ? SAMPLES_HIGH : SAMPLES_LOW;
+
+        create_next_audio_buffer(audio_buffer, num_audio_samples);
+        audio_api->play((u8 *) audio_buffer, num_audio_samples * 2 * (s32) sizeof(s16));
+        samples_left += num_audio_samples;
+    }
 
     gfx_end_frame();
 }

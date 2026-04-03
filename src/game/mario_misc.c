@@ -70,7 +70,122 @@ static s8 gMarioAttackScaleAnimation[3 * 6] = {
 };
 
 struct MarioBodyState gBodyStates[2]; // 2nd is never accessed in practice, most likely Luigi related
+struct MarioBodyState gPrevBodyStates[2];
 struct GraphNodeObject gMirrorMario;  // copy of Mario's geo node for drawing mirror Mario
+
+static s16 lerp_s16_angle_local(s16 a, s16 b, f32 t) {
+    s16 diff = (s16) (b - a);
+    return a + (s16) (diff * t);
+}
+
+static void vec3s_lerp_angle_local(Vec3s dst, const Vec3s a, const Vec3s b, f32 t) {
+    dst[0] = lerp_s16_angle_local(a[0], b[0], t);
+    dst[1] = lerp_s16_angle_local(a[1], b[1], t);
+    dst[2] = lerp_s16_angle_local(a[2], b[2], t);
+}
+
+static s16 round_s16_local(f32 value) {
+    if (value >= 0.0f) {
+        return (s16) (value + 0.5f);
+    }
+
+    return (s16) (value - 0.5f);
+}
+
+static s32 sample_discrete_case(s32 prevCase, s32 currCase) {
+    UNUSED s32 unusedPrevCase = prevCase;
+    return currCase;
+}
+
+static s32 get_mario_eye_case(struct MarioBodyState *bodyState, s32 numCases, s32 updateCounter) {
+    s16 blinkFrame;
+
+    if (bodyState->eyeState == 0) {
+        blinkFrame = ((numCases * 32 + updateCounter) >> 1) & 0x1F;
+        if (blinkFrame < 7) {
+            return gMarioBlinkAnimation[blinkFrame];
+        }
+        return 0;
+    }
+
+    return bodyState->eyeState - 1;
+}
+
+static s32 get_mario_hand_case(struct MarioBodyState *bodyState, s32 numCases) {
+    if (bodyState->handState == MARIO_HAND_FISTS) {
+        return ((bodyState->action & ACT_FLAG_SWIMMING_OR_FLYING) != 0);
+    }
+
+    if (numCases == 0) {
+        return (bodyState->handState < 5) ? bodyState->handState : MARIO_HAND_OPEN;
+    }
+
+    return (bodyState->handState < 2) ? bodyState->handState : MARIO_HAND_FISTS;
+}
+
+static f32 get_mario_attack_scale(struct MarioBodyState *bodyState, s32 scaleIndex) {
+    if (scaleIndex == (bodyState->punchState >> 6)) {
+        return gMarioAttackScaleAnimation[scaleIndex * 6 + (bodyState->punchState & 0x3F)] / 10.0f;
+    }
+
+    return 1.0f;
+}
+
+static s16 get_mario_model_alpha(struct MarioBodyState *bodyState) {
+    return (bodyState->modelState & 0x100) ? (bodyState->modelState & 0xFF) : 255;
+}
+
+static s16 get_interpolated_mario_model_alpha(struct MarioBodyState *prevBodyState,
+                                              struct MarioBodyState *bodyState) {
+    return (s16) (get_mario_model_alpha(prevBodyState)
+                  + (get_mario_model_alpha(bodyState) - get_mario_model_alpha(prevBodyState))
+                        * gRenderInterpolationFactor
+                  + 0.5f);
+}
+
+static s32 get_interpolated_mario_model_case(struct MarioBodyState *prevBodyState,
+                                             struct MarioBodyState *bodyState) {
+    s32 useMetal = sample_discrete_case((prevBodyState->modelState & MODEL_STATE_METAL) != 0,
+                                        (bodyState->modelState & MODEL_STATE_METAL) != 0);
+    s32 useTransparent = (get_interpolated_mario_model_alpha(prevBodyState, bodyState) < 255);
+
+    return (useMetal ? 2 : 0) | (useTransparent ? 1 : 0);
+}
+
+static void get_mario_held_obj_translation(Vec3s outTranslation, struct MarioBodyState *bodyState,
+                                           u32 action) {
+    vec3s_set(outTranslation, 0, 0, 0);
+
+    switch (bodyState->grabPos) {
+        case GRAB_POS_LIGHT_OBJ:
+            if (action & ACT_FLAG_THROWING) {
+                vec3s_set(outTranslation, 50, 0, 0);
+            } else {
+                vec3s_set(outTranslation, 50, 0, 110);
+            }
+            break;
+        case GRAB_POS_HEAVY_OBJ:
+            vec3s_set(outTranslation, 145, -173, 180);
+            break;
+        case GRAB_POS_BOWSER:
+            vec3s_set(outTranslation, 80, -270, 1260);
+            break;
+    }
+}
+
+static void vec3s_lerp_local(Vec3s dst, const Vec3s a, const Vec3s b, f32 t) {
+    dst[0] = round_s16_local(a[0] + (b[0] - a[0]) * t);
+    dst[1] = round_s16_local(a[1] + (b[1] - a[1]) * t);
+    dst[2] = round_s16_local(a[2] + (b[2] - a[2]) * t);
+}
+
+void mario_snapshot_body_states(void) {
+    s32 i;
+
+    for (i = 0; i < 2; i++) {
+        gPrevBodyStates[i] = gBodyStates[i];
+    }
+}
 
 // This whole file is weirdly organized. It has to be the same file due
 // to rodata boundaries and function aligns, which means the programmer
@@ -326,11 +441,12 @@ Gfx *geo_mirror_mario_set_alpha(s32 callContext, struct GraphNode *node, UNUSED 
     Gfx *gfx = NULL;
     struct GraphNodeGenerated *asGenerated = (struct GraphNodeGenerated *) node;
     struct MarioBodyState *bodyState = &gBodyStates[asGenerated->parameter];
+    struct MarioBodyState *prevBodyState = &gPrevBodyStates[asGenerated->parameter];
     s16 alpha;
     UNUSED u8 unused2[4];
 
     if (callContext == GEO_CONTEXT_RENDER) {
-        alpha = (bodyState->modelState & 0x100) ? (bodyState->modelState & 0xFF) : 255;
+        alpha = get_interpolated_mario_model_alpha(prevBodyState, bodyState);
         gfx = make_gfx_mario_alpha(asGenerated, alpha);
     }
     return gfx;
@@ -344,10 +460,17 @@ Gfx *geo_mirror_mario_set_alpha(s32 callContext, struct GraphNode *node, UNUSED 
 Gfx *geo_switch_mario_stand_run(s32 callContext, struct GraphNode *node, UNUSED Mat4 *mtx) {
     struct GraphNodeSwitchCase *switchCase = (struct GraphNodeSwitchCase *) node;
     struct MarioBodyState *bodyState = &gBodyStates[switchCase->numCases];
+    struct MarioBodyState *prevBodyState = &gPrevBodyStates[switchCase->numCases];
+    s32 bodyStateIndex = switchCase->numCases;
 
     if (callContext == GEO_CONTEXT_RENDER) {
-        // assign result. 0 if moving, 1 if stationary.
-        switchCase->selectedCase = ((bodyState->action & ACT_FLAG_STATIONARY) == FALSE);
+        if (bodyStateIndex < 0 || bodyStateIndex >= 2) {
+            bodyStateIndex = 0;
+        }
+        prevBodyState = &gPrevBodyStates[bodyStateIndex];
+        switchCase->selectedCase = sample_discrete_case(
+            ((prevBodyState->action & ACT_FLAG_STATIONARY) == FALSE),
+            ((bodyState->action & ACT_FLAG_STATIONARY) == FALSE));
     }
     return NULL;
 }
@@ -358,19 +481,17 @@ Gfx *geo_switch_mario_stand_run(s32 callContext, struct GraphNode *node, UNUSED 
 Gfx *geo_switch_mario_eyes(s32 callContext, struct GraphNode *node, UNUSED Mat4 *c) {
     struct GraphNodeSwitchCase *switchCase = (struct GraphNodeSwitchCase *) node;
     struct MarioBodyState *bodyState = &gBodyStates[switchCase->numCases];
-    s16 blinkFrame;
+    struct MarioBodyState *prevBodyState = &gPrevBodyStates[switchCase->numCases];
+    s32 bodyStateIndex = switchCase->numCases;
 
     if (callContext == GEO_CONTEXT_RENDER) {
-        if (bodyState->eyeState == 0) {
-            blinkFrame = ((switchCase->numCases * 32 + gAreaUpdateCounter) >> 1) & 0x1F;
-            if (blinkFrame < 7) {
-                switchCase->selectedCase = gMarioBlinkAnimation[blinkFrame];
-            } else {
-                switchCase->selectedCase = 0;
-            }
-        } else {
-            switchCase->selectedCase = bodyState->eyeState - 1;
+        if (bodyStateIndex < 0 || bodyStateIndex >= 2) {
+            bodyStateIndex = 0;
         }
+        prevBodyState = &gPrevBodyStates[bodyStateIndex];
+        switchCase->selectedCase = sample_discrete_case(
+            get_mario_eye_case(prevBodyState, switchCase->numCases, gAreaUpdateCounter - 1),
+            get_mario_eye_case(bodyState, switchCase->numCases, gAreaUpdateCounter));
     }
     return NULL;
 }
@@ -381,18 +502,41 @@ Gfx *geo_switch_mario_eyes(s32 callContext, struct GraphNode *node, UNUSED Mat4 
 Gfx *geo_mario_tilt_torso(s32 callContext, struct GraphNode *node, UNUSED Mat4 *c) {
     struct GraphNodeGenerated *asGenerated = (struct GraphNodeGenerated *) node;
     struct MarioBodyState *bodyState = &gBodyStates[asGenerated->parameter];
+    struct MarioBodyState *prevBodyState = &gPrevBodyStates[asGenerated->parameter];
     s32 action = bodyState->action;
+    s32 prevAction = prevBodyState->action;
+    Vec3s prevTorsoAngle;
+    Vec3s currTorsoAngle;
+    s32 bodyStateIndex = asGenerated->parameter;
 
     if (callContext == GEO_CONTEXT_RENDER) {
         struct GraphNodeRotation *rotNode = (struct GraphNodeRotation *) node->next;
 
+        if (bodyStateIndex < 0 || bodyStateIndex >= 2) {
+            bodyStateIndex = 0;
+        }
+        prevBodyState = &gPrevBodyStates[bodyStateIndex];
+        prevAction = prevBodyState->action;
+        vec3s_copy(prevTorsoAngle, prevBodyState->torsoAngle);
+        vec3s_copy(currTorsoAngle, bodyState->torsoAngle);
+        if (prevAction != ACT_BUTT_SLIDE && prevAction != ACT_HOLD_BUTT_SLIDE && prevAction != ACT_WALKING
+            && prevAction != ACT_RIDING_SHELL_GROUND) {
+            vec3s_copy(prevTorsoAngle, gVec3sZero);
+        }
         if (action != ACT_BUTT_SLIDE && action != ACT_HOLD_BUTT_SLIDE && action != ACT_WALKING
             && action != ACT_RIDING_SHELL_GROUND) {
-            vec3s_copy(bodyState->torsoAngle, gVec3sZero);
+            vec3s_copy(currTorsoAngle, gVec3sZero);
         }
-        rotNode->rotation[0] = bodyState->torsoAngle[1];
-        rotNode->rotation[1] = bodyState->torsoAngle[2];
-        rotNode->rotation[2] = bodyState->torsoAngle[0];
+        vec3s_lerp_angle_local(rotNode->rotation, prevTorsoAngle, currTorsoAngle,
+                               gRenderInterpolationFactor);
+        {
+            s16 rotX = rotNode->rotation[0];
+            s16 rotY = rotNode->rotation[1];
+            s16 rotZ = rotNode->rotation[2];
+            rotNode->rotation[0] = rotY;
+            rotNode->rotation[1] = rotZ;
+            rotNode->rotation[2] = rotX;
+        }
     }
     return NULL;
 }
@@ -403,23 +547,43 @@ Gfx *geo_mario_tilt_torso(s32 callContext, struct GraphNode *node, UNUSED Mat4 *
 Gfx *geo_mario_head_rotation(s32 callContext, struct GraphNode *node, UNUSED Mat4 *c) {
     struct GraphNodeGenerated *asGenerated = (struct GraphNodeGenerated *) node;
     struct MarioBodyState *bodyState = &gBodyStates[asGenerated->parameter];
+    struct MarioBodyState *prevBodyState = &gPrevBodyStates[asGenerated->parameter];
     s32 action = bodyState->action;
+    s32 prevAction = prevBodyState->action;
+    Vec3s prevTargetRotation;
+    Vec3s currTargetRotation;
+    s32 bodyStateIndex = asGenerated->parameter;
 
     if (callContext == GEO_CONTEXT_RENDER) {
         struct GraphNodeRotation *rotNode = (struct GraphNodeRotation *) node->next;
         struct Camera *camera = gCurGraphNodeCamera->config.camera;
 
-        if (camera->mode == CAMERA_MODE_C_UP) {
-            rotNode->rotation[0] = gPlayerCameraState->headRotation[1];
-            rotNode->rotation[2] = gPlayerCameraState->headRotation[0];
-        } else if (action & ACT_FLAG_WATER_OR_TEXT) {
-            rotNode->rotation[0] = bodyState->headAngle[1];
-            rotNode->rotation[1] = bodyState->headAngle[2];
-            rotNode->rotation[2] = bodyState->headAngle[0];
-        } else {
-            vec3s_set(bodyState->headAngle, 0, 0, 0);
-            vec3s_set(rotNode->rotation, 0, 0, 0);
+        if (bodyStateIndex < 0 || bodyStateIndex >= 2) {
+            bodyStateIndex = 0;
         }
+        prevBodyState = &gPrevBodyStates[bodyStateIndex];
+        prevAction = prevBodyState->action;
+        if (camera->mode == CAMERA_MODE_C_UP) {
+            vec3s_set(prevTargetRotation, gPlayerCameraState->headRotation[1], 0,
+                      gPlayerCameraState->headRotation[0]);
+            vec3s_set(currTargetRotation, gPlayerCameraState->headRotation[1], 0,
+                      gPlayerCameraState->headRotation[0]);
+        } else {
+            if (prevAction & ACT_FLAG_WATER_OR_TEXT) {
+                vec3s_set(prevTargetRotation, prevBodyState->headAngle[1], prevBodyState->headAngle[2],
+                          prevBodyState->headAngle[0]);
+            } else {
+                vec3s_set(prevTargetRotation, 0, 0, 0);
+            }
+            if (action & ACT_FLAG_WATER_OR_TEXT) {
+                vec3s_set(currTargetRotation, bodyState->headAngle[1], bodyState->headAngle[2],
+                      bodyState->headAngle[0]);
+            } else {
+                vec3s_set(currTargetRotation, 0, 0, 0);
+            }
+        }
+        vec3s_lerp_angle_local(rotNode->rotation, prevTargetRotation, currTargetRotation,
+                               gRenderInterpolationFactor);
     }
     return NULL;
 }
@@ -431,20 +595,12 @@ Gfx *geo_mario_head_rotation(s32 callContext, struct GraphNode *node, UNUSED Mat
 Gfx *geo_switch_mario_hand(s32 callContext, struct GraphNode *node, UNUSED Mat4 *c) {
     struct GraphNodeSwitchCase *switchCase = (struct GraphNodeSwitchCase *) node;
     struct MarioBodyState *bodyState = &gBodyStates[0];
+    struct MarioBodyState *prevBodyState = &gPrevBodyStates[0];
+    s32 handIndex = (switchCase->numCases == 0) ? 0 : 1;
 
     if (callContext == GEO_CONTEXT_RENDER) {
-        if (bodyState->handState == MARIO_HAND_FISTS) {
-            // switch between fists (0) and open (1)
-            switchCase->selectedCase = ((bodyState->action & ACT_FLAG_SWIMMING_OR_FLYING) != 0);
-        } else {
-            if (switchCase->numCases == 0) {
-                switchCase->selectedCase =
-                    (bodyState->handState < 5) ? bodyState->handState : MARIO_HAND_OPEN;
-            } else {
-                switchCase->selectedCase =
-                    (bodyState->handState < 2) ? bodyState->handState : MARIO_HAND_FISTS;
-            }
-        }
+        switchCase->selectedCase = sample_discrete_case(get_mario_hand_case(prevBodyState, handIndex),
+                                                        get_mario_hand_case(bodyState, handIndex));
     }
     return NULL;
 }
@@ -458,22 +614,21 @@ Gfx *geo_switch_mario_hand(s32 callContext, struct GraphNode *node, UNUSED Mat4 
  * (such as in the mirror room) results in a faster and desynced punch / kick animation.
  */
 Gfx *geo_mario_hand_foot_scaler(s32 callContext, struct GraphNode *node, UNUSED Mat4 *c) {
-    static s16 sMarioAttackAnimCounter = 0;
     struct GraphNodeGenerated *asGenerated = (struct GraphNodeGenerated *) node;
     struct GraphNodeScale *scaleNode = (struct GraphNodeScale *) node->next;
     struct MarioBodyState *bodyState = &gBodyStates[0];
+    struct MarioBodyState *prevBodyState = &gPrevBodyStates[0];
+    s32 scaleIndex = asGenerated->parameter;
 
     if (callContext == GEO_CONTEXT_RENDER) {
-        scaleNode->scale = 1.0f;
-        if (asGenerated->parameter == bodyState->punchState >> 6) {
-            if (sMarioAttackAnimCounter != gAreaUpdateCounter && (bodyState->punchState & 0x3F) > 0) {
-                bodyState->punchState -= 1;
-                sMarioAttackAnimCounter = gAreaUpdateCounter;
-            }
-            scaleNode->scale =
-                gMarioAttackScaleAnimation[asGenerated->parameter * 6 + (bodyState->punchState & 0x3F)]
-                / 10.0f;
+        if (scaleIndex < 0 || scaleIndex >= 3) {
+            scaleIndex = 0;
         }
+
+        scaleNode->scale = get_mario_attack_scale(prevBodyState, scaleIndex)
+                           + (get_mario_attack_scale(bodyState, scaleIndex)
+                              - get_mario_attack_scale(prevBodyState, scaleIndex))
+                                 * gRenderInterpolationFactor;
     }
     return NULL;
 }
@@ -484,9 +639,15 @@ Gfx *geo_mario_hand_foot_scaler(s32 callContext, struct GraphNode *node, UNUSED 
 Gfx *geo_switch_mario_cap_effect(s32 callContext, struct GraphNode *node, UNUSED Mat4 *c) {
     struct GraphNodeSwitchCase *switchCase = (struct GraphNodeSwitchCase *) node;
     struct MarioBodyState *bodyState = &gBodyStates[switchCase->numCases];
+    struct MarioBodyState *prevBodyState = &gPrevBodyStates[switchCase->numCases];
+    s32 bodyStateIndex = switchCase->numCases;
 
     if (callContext == GEO_CONTEXT_RENDER) {
-        switchCase->selectedCase = bodyState->modelState >> 8;
+        if (bodyStateIndex < 0 || bodyStateIndex >= 2) {
+            bodyStateIndex = 0;
+        }
+        prevBodyState = &gPrevBodyStates[bodyStateIndex];
+        switchCase->selectedCase = get_interpolated_mario_model_case(prevBodyState, bodyState);
     }
     return NULL;
 }
@@ -499,12 +660,21 @@ Gfx *geo_switch_mario_cap_on_off(s32 callContext, struct GraphNode *node, UNUSED
     struct GraphNode *next = node->next;
     struct GraphNodeSwitchCase *switchCase = (struct GraphNodeSwitchCase *) node;
     struct MarioBodyState *bodyState = &gBodyStates[switchCase->numCases];
+    struct MarioBodyState *prevBodyState = &gPrevBodyStates[switchCase->numCases];
+    s32 bodyStateIndex = switchCase->numCases;
+    s32 wingCapVisible;
 
     if (callContext == GEO_CONTEXT_RENDER) {
-        switchCase->selectedCase = bodyState->capState & 1;
+        if (bodyStateIndex < 0 || bodyStateIndex >= 2) {
+            bodyStateIndex = 0;
+        }
+        prevBodyState = &gPrevBodyStates[bodyStateIndex];
+        switchCase->selectedCase = sample_discrete_case(prevBodyState->capState & 1, bodyState->capState & 1);
+        wingCapVisible = sample_discrete_case((prevBodyState->capState & 2) != 0,
+                                              (bodyState->capState & 2) != 0);
         while (next != node) {
             if (next->type == GRAPH_NODE_TYPE_TRANSLATION_ROTATION) {
-                if (bodyState->capState & 2) {
+                if (wingCapVisible) {
                     next->flags |= GRAPH_RENDER_ACTIVE;
                 } else {
                     next->flags &= ~GRAPH_RENDER_ACTIVE;
@@ -522,15 +692,19 @@ Gfx *geo_switch_mario_cap_on_off(s32 callContext, struct GraphNode *node, UNUSED
  */
 Gfx *geo_mario_rotate_wing_cap_wings(s32 callContext, struct GraphNode *node, UNUSED Mat4 *c) {
     s16 rotX;
+    f32 wingTime;
     struct GraphNodeGenerated *asGenerated = (struct GraphNodeGenerated *) node;
+    struct MarioBodyState *bodyState = &gBodyStates[asGenerated->parameter >> 1];
+    struct MarioBodyState *prevBodyState = &gPrevBodyStates[asGenerated->parameter >> 1];
 
     if (callContext == GEO_CONTEXT_RENDER) {
         struct GraphNodeRotation *rotNode = (struct GraphNodeRotation *) node->next;
 
-        if (gBodyStates[asGenerated->parameter >> 1].wingFlutter == FALSE) {
-            rotX = (coss((gAreaUpdateCounter & 0xF) << 12) + 1.0f) * 4096.0f;
+        wingTime = ((f32) gAreaUpdateCounter - 1.0f) + gRenderInterpolationFactor;
+        if (sample_discrete_case(prevBodyState->wingFlutter, bodyState->wingFlutter) == FALSE) {
+            rotX = (coss((s16) (wingTime * 4096.0f)) + 1.0f) * 4096.0f;
         } else {
-            rotX = (coss((gAreaUpdateCounter & 7) << 13) + 1.0f) * 6144.0f;
+            rotX = (coss((s16) (wingTime * 8192.0f)) + 1.0f) * 6144.0f;
         }
         if (!(asGenerated->parameter & 1)) {
             rotNode->rotation[0] = -rotX;
@@ -547,27 +721,30 @@ Gfx *geo_mario_rotate_wing_cap_wings(s32 callContext, struct GraphNode *node, UN
 Gfx *geo_switch_mario_hand_grab_pos(s32 callContext, struct GraphNode *b, Mat4 *mtx) {
     struct GraphNodeHeldObject *asHeldObj = (struct GraphNodeHeldObject *) b;
     Mat4 *curTransform = mtx;
-    struct MarioState *marioState = &gMarioStates[asHeldObj->playerIndex];
+    s32 playerIndex = asHeldObj->playerIndex;
+    struct MarioState *marioState;
+    struct MarioBodyState *bodyState;
+    struct MarioBodyState *prevBodyState;
+    Vec3s prevTranslation;
+    Vec3s currTranslation;
+
+    if (playerIndex < 0 || playerIndex >= 2) {
+        playerIndex = 0;
+    }
+
+    marioState = &gMarioStates[playerIndex];
+    bodyState = marioState->marioBodyState;
+    prevBodyState = &gPrevBodyStates[playerIndex];
 
     if (callContext == GEO_CONTEXT_RENDER) {
-        asHeldObj->objNode = NULL;
+        asHeldObj->objNode = marioState->heldObj;
+        vec3s_set(asHeldObj->translation, 0, 0, 0);
+
         if (marioState->heldObj != NULL) {
-            asHeldObj->objNode = marioState->heldObj;
-            switch (marioState->marioBodyState->grabPos) {
-                case GRAB_POS_LIGHT_OBJ:
-                    if (marioState->action & ACT_FLAG_THROWING) {
-                        vec3s_set(asHeldObj->translation, 50, 0, 0);
-                    } else {
-                        vec3s_set(asHeldObj->translation, 50, 0, 110);
-                    }
-                    break;
-                case GRAB_POS_HEAVY_OBJ:
-                    vec3s_set(asHeldObj->translation, 145, -173, 180);
-                    break;
-                case GRAB_POS_BOWSER:
-                    vec3s_set(asHeldObj->translation, 80, -270, 1260);
-                    break;
-            }
+            get_mario_held_obj_translation(prevTranslation, prevBodyState, prevBodyState->action);
+            get_mario_held_obj_translation(currTranslation, bodyState, marioState->action);
+            vec3s_lerp_local(asHeldObj->translation, prevTranslation, currTranslation,
+                             gRenderInterpolationFactor);
         }
     } else if (callContext == GEO_CONTEXT_HELD_OBJ) {
         // ! The HOLP is set here, which is why it only updates when the held object is drawn.
@@ -602,26 +779,20 @@ Gfx *geo_render_mirror_mario(s32 callContext, struct GraphNode *node, UNUSED Mat
             break;
         case GEO_CONTEXT_RENDER:
             if (mario->header.gfx.pos[0] > 1700.0f) {
-                // TODO: Is this a geo layout copy or a graph node copy?
                 gMirrorMario.sharedChild = mario->header.gfx.sharedChild;
                 gMirrorMario.unk18 = mario->header.gfx.unk18;
                 vec3s_copy(gMirrorMario.angle, mario->header.gfx.angle);
                 vec3f_copy(gMirrorMario.pos, mario->header.gfx.pos);
                 vec3f_copy(gMirrorMario.scale, mario->header.gfx.scale);
-                // FIXME: why does this set unk38, an inline struct, to a ptr to another one? wrong
-                // GraphNode types again?
-                gMirrorMario.unk38 = *(struct GraphNodeObject_sub *) &mario->header.gfx.unk38.animID;
+                gMirrorMario.unk38 = mario->header.gfx.unk38;
+                gMirrorMario.throwMatrix = mario->header.gfx.throwMatrix;
                 mirroredX = MIRROR_X - gMirrorMario.pos[0];
                 gMirrorMario.pos[0] = mirroredX + MIRROR_X;
                 gMirrorMario.angle[1] = -gMirrorMario.angle[1];
                 gMirrorMario.scale[0] *= -1.0f;
-                // FIXME: Why doesn't this match?
-                // gMirrorMario.node.flags |= 1;
-                ((s16 *) &gMirrorMario)[1] |= 1;
+                gMirrorMario.node.flags |= GRAPH_RENDER_ACTIVE;
             } else {
-                // FIXME: Why doesn't this match?
-                // gMirrorMario.node.flags &= ~1;
-                ((s16 *) &gMirrorMario)[1] &= ~1;
+                gMirrorMario.node.flags &= ~GRAPH_RENDER_ACTIVE;
             }
             break;
     }

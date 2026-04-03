@@ -26,5 +26,10 @@ s32 random_sign(void);
 void stub_behavior_script_2(void);
 
 void cur_obj_update(void);
+s32 obj_get_delta_frame_count_for_object(struct Object *obj);
+s32 obj_get_delta_frame_count(void);
+u32 obj_increment_timer_for_object_u32(struct Object *obj, u32 value, u32 maxValue);
+u32 obj_increment_timer_u32(u32 value, u32 maxValue);
+s32 obj_timer_value_crossed_u32(u32 previousValue, u32 currentValue, u32 threshold);
 
 #endif // BEHAVIOR_SCRIPT_H

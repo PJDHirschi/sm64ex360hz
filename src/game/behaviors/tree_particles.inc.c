@@ -2,6 +2,7 @@
 
 void bhv_tree_snow_or_leaf_loop(void) {
     cur_obj_update_floor_height();
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     if (o->oTimer == 0) {
         o->oAngleVelPitch = (random_float() - 0.5) * 0x1000;
         o->oAngleVelRoll = (random_float() - 0.5) * 0x1000;
@@ -12,7 +13,7 @@ void bhv_tree_snow_or_leaf_loop(void) {
         obj_mark_for_deletion(o);
     if (o->oFloorHeight < -11000.0f)
         obj_mark_for_deletion(o);
-    if (o->oTimer > 100)
+    if (nextTimer > 100)
         obj_mark_for_deletion(o);
     if (gPrevFrameObjectCount > 212)
         obj_mark_for_deletion(o);

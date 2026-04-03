@@ -13,17 +13,34 @@
 #include "segment2.h"
 #include "sm64.h"
 
-u8 sTransitionColorFadeCount[4] = { 0 };
-u16 sTransitionTextureFadeCount[2] = { 0 };
+f32 sTransitionColorFadeCount[4] = { 0 };
+f32 sTransitionTextureFadeCount[2] = { 0 };
+
+f32 screen_transition_get_delta_frames(void) {
+    f32 deltaFrames = game_time_seconds_to_frames(gDeltaTime);
+
+    if (deltaFrames < 0.0f) {
+        return 0.0f;
+    }
+
+    return deltaFrames;
+}
 
 s32 set_and_reset_transition_fade_timer(s8 fadeTimer, u8 transTime) {
     s32 reset = FALSE;
+    f32 deltaFrames = screen_transition_get_delta_frames();
 
-    sTransitionColorFadeCount[fadeTimer]++;
+    if (transTime <= 1) {
+        sTransitionColorFadeCount[fadeTimer] = 0.0f;
+        sTransitionTextureFadeCount[fadeTimer] = 0.0f;
+        return TRUE;
+    }
 
-    if (sTransitionColorFadeCount[fadeTimer] == transTime) {
-        sTransitionColorFadeCount[fadeTimer] = 0;
-        sTransitionTextureFadeCount[fadeTimer] = 0;
+    sTransitionColorFadeCount[fadeTimer] += deltaFrames;
+
+    if (sTransitionColorFadeCount[fadeTimer] >= transTime) {
+        sTransitionColorFadeCount[fadeTimer] = 0.0f;
+        sTransitionTextureFadeCount[fadeTimer] = 0.0f;
         reset = TRUE;
     }
     return reset;
@@ -128,7 +145,7 @@ void make_tex_transition_vertex(Vtx *verts, s32 n, s8 fadeTimer, struct WarpTran
     u8 r = transData->red;
     u8 g = transData->green;
     u8 b = transData->blue;
-    u16 zeroTimer = sTransitionTextureFadeCount[fadeTimer];
+    u16 zeroTimer = (u16) sTransitionTextureFadeCount[fadeTimer];
     f32 centerX = texRadius1 * coss(zeroTimer) - texRadius2 * sins(zeroTimer) + centerTransX;
     f32 centerY = texRadius1 * sins(zeroTimer) + texRadius2 * coss(zeroTimer) + centerTransY;
     s16 x = round_float(centerX);
@@ -200,7 +217,7 @@ s32 render_textured_transition(s8 fadeTimer, s8 transTime, struct WarpTransition
         gSPDisplayList(gDisplayListHead++, dl_draw_quad_verts_0123);
         gSPTexture(gDisplayListHead++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_OFF);
         gSPDisplayList(gDisplayListHead++, dl_screen_transition_end);
-        sTransitionTextureFadeCount[fadeTimer] += transData->texTimer;
+        sTransitionTextureFadeCount[fadeTimer] += transData->texTimer * screen_transition_get_delta_frames();
     } else {
     }
     return set_and_reset_transition_fade_timer(fadeTimer, transTime);

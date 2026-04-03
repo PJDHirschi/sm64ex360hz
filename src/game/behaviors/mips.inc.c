@@ -165,6 +165,8 @@ void bhv_mips_act_fall_down(void) {
 
     collisionFlags = object_step();
     o->header.gfx.unk38.animFrame = 0;
+    obj_sync_anim_frame_assist(o);
+    obj_sync_anim_frame_assist(o);
 
     if ((collisionFlags & OBJ_COL_FLAG_GROUNDED) == 1) {
         o->oAction = MIPS_ACT_WAIT_FOR_ANIMATION_DONE;

@@ -83,14 +83,33 @@ void bobomb_act_patrol(void) {
 
 void bobomb_act_chase_mario(void) {
     UNUSED u8 filler[4];
-    s16 sp1a, collisionFlags;
+    s16 prevFrame;
+    s16 currFrame;
+    s16 animLength;
+    s16 collisionFlags;
+    s32 deltaFrames;
 
-    sp1a = ++o->header.gfx.unk38.animFrame;
+    prevFrame = o->header.gfx.unk38.animFrame;
+    deltaFrames = obj_get_delta_frame_count();
+    animLength = o->header.gfx.unk38.curAnim->unk08;
+
+    currFrame = prevFrame;
+    if (animLength > 0 && deltaFrames > 0) {
+        currFrame += deltaFrames;
+        while (currFrame >= animLength) {
+            currFrame -= animLength;
+        }
+        o->header.gfx.unk38.animFrame = currFrame;
+        o->header.gfx.unk38.animFrameAccelAssist = (s32) currFrame << 16;
+    }
     o->oForwardVel = 20.0;
 
     collisionFlags = object_step();
 
-    if (sp1a == 5 || sp1a == 16)
+    if ((prevFrame < 5 && currFrame >= 5)
+        || (prevFrame > currFrame && (currFrame >= 5 || prevFrame < 5))
+        || (prevFrame < 16 && currFrame >= 16)
+        || (prevFrame > currFrame && (currFrame >= 16 || prevFrame < 16)))
         cur_obj_play_sound_2(SOUND_OBJ_BOBOMB_WALK);
 
     obj_turn_toward_object(o, gMarioObject, 16, 0x800);

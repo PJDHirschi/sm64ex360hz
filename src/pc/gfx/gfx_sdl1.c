@@ -20,21 +20,11 @@
 
 #include "src/pc/controller/controller_keyboard.h"
 
-// TODO: figure out if this shit even works
-#ifdef VERSION_EU
-# define FRAMERATE 25
-#else
-# define FRAMERATE 30
-#endif
-
 static int inverted_scancode_table[512];
 
 static kb_callback_t kb_key_down = NULL;
 static kb_callback_t kb_key_up = NULL;
 static void (*kb_all_keys_up)(void) = NULL;
-
-// time between consequtive game frames
-static const int frame_time = 1000 / FRAMERATE;
 
 static int desktop_w = 640;
 static int desktop_h = 480;
@@ -236,18 +226,7 @@ static bool gfx_sdl_start_frame(void) {
     return true;
 }
 
-static inline void sync_framerate_with_timer(void) {
-    static Uint32 last_time = 0;
-    // get base timestamp on the first frame (might be different from 0)
-    if (last_time == 0) last_time = SDL_GetTicks();
-    const int elapsed = SDL_GetTicks() - last_time;
-    if (elapsed < frame_time)
-        SDL_Delay(frame_time - elapsed);
-    last_time += frame_time;
-}
-
 static void gfx_sdl_swap_buffers_begin(void) {
-    sync_framerate_with_timer();
     SDL_GL_SwapBuffers();
 }
 

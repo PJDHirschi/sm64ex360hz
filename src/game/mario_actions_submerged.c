@@ -507,6 +507,8 @@ static s32 check_water_jump(struct MarioState *m) {
 }
 
 static s32 act_breaststroke(struct MarioState *m) {
+    u16 prevActionTimer;
+
     if (m->actionArg == 0) {
         sSwimStrength = MIN_SWIM_STRENGTH;
     }
@@ -519,7 +521,9 @@ static s32 act_breaststroke(struct MarioState *m) {
         return set_mario_action(m, ACT_WATER_PUNCH, 0);
     }
 
-    if (++m->actionTimer == 14) {
+    prevActionTimer = m->actionTimer;
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 14);
+    if (mario_timer_crossed_u16(prevActionTimer, m->actionTimer, 14)) {
         return set_mario_action(m, ACT_FLUTTER_KICK, 0);
     }
 
@@ -540,7 +544,7 @@ static s32 act_breaststroke(struct MarioState *m) {
             m->actionState = 1;
         }
 
-        if (m->actionTimer == 9 && m->actionState == 1) {
+        if (mario_timer_crossed_u16(prevActionTimer, m->actionTimer, 9) && m->actionState == 1) {
             set_anim_to_frame(m, 0);
             m->actionState = 0;
             m->actionTimer = 1;
@@ -548,7 +552,7 @@ static s32 act_breaststroke(struct MarioState *m) {
         }
     }
 
-    if (m->actionTimer == 1) {
+    if (prevActionTimer == 0) {
         play_sound(sSwimStrength == MIN_SWIM_STRENGTH ? SOUND_ACTION_SWIM : SOUND_ACTION_SWIM_FAST,
                    m->marioObj->header.gfx.cameraToObject);
         reset_float_globals(m);
@@ -592,7 +596,7 @@ static s32 act_swimming_end(struct MarioState *m) {
         sSwimStrength = MIN_SWIM_STRENGTH;
     }
 
-    m->actionTimer++;
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 15);
 
     m->forwardVel -= 0.25f;
     set_mario_animation(m, MARIO_ANIM_SWIM_PART2);
@@ -631,6 +635,8 @@ static s32 act_flutter_kick(struct MarioState *m) {
 }
 
 static s32 act_hold_breaststroke(struct MarioState *m) {
+    u16 prevActionTimer;
+
     if (m->flags & MARIO_METAL_CAP) {
         return set_mario_action(m, ACT_HOLD_METAL_WATER_FALLING, 0);
     }
@@ -639,7 +645,9 @@ static s32 act_hold_breaststroke(struct MarioState *m) {
         return drop_and_set_mario_action(m, ACT_WATER_IDLE, 0);
     }
 
-    if (++m->actionTimer == 17) {
+    prevActionTimer = m->actionTimer;
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 17);
+    if (mario_timer_crossed_u16(prevActionTimer, m->actionTimer, 17)) {
         return set_mario_action(m, ACT_HOLD_FLUTTER_KICK, 0);
     }
 
@@ -664,14 +672,14 @@ static s32 act_hold_breaststroke(struct MarioState *m) {
             m->actionState = 1;
         }
 
-        if (m->actionTimer == 9 && m->actionState == 1) {
+        if (mario_timer_crossed_u16(prevActionTimer, m->actionTimer, 9) && m->actionState == 1) {
             set_anim_to_frame(m, 0);
             m->actionState = 0;
             m->actionTimer = 1;
         }
     }
 
-    if (m->actionTimer == 1) {
+    if (prevActionTimer == 0) {
         play_sound(SOUND_ACTION_SWIM, m->marioObj->header.gfx.cameraToObject);
         reset_float_globals(m);
     }
@@ -706,7 +714,7 @@ static s32 act_hold_swimming_end(struct MarioState *m) {
         return set_mario_action(m, ACT_HOLD_BREASTSTROKE, 0);
     }
 
-    m->actionTimer++;
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 15);
 
     m->forwardVel -= 0.25f;
     set_mario_animation(m, MARIO_ANIM_SWIM_WITH_OBJ_PART2);
@@ -741,6 +749,8 @@ static s32 act_hold_flutter_kick(struct MarioState *m) {
 }
 
 static s32 act_water_shell_swimming(struct MarioState *m) {
+    u16 prevActionTimer;
+
     if (m->marioObj->oInteractStatus & INT_STATUS_MARIO_DROP_OBJECT) {
         return drop_and_set_mario_action(m, ACT_WATER_IDLE, 0);
     }
@@ -749,7 +759,9 @@ static s32 act_water_shell_swimming(struct MarioState *m) {
         return set_mario_action(m, ACT_WATER_THROW, 0);
     }
 
-    if (m->actionTimer++ == 240) {
+    prevActionTimer = m->actionTimer;
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
+    if (mario_timer_crossed_u16(prevActionTimer, m->actionTimer, 241)) {
         m->heldObj->oInteractStatus = INT_STATUS_STOP_RIDING;
         m->heldObj = NULL;
         stop_shell_music();
@@ -787,6 +799,8 @@ static s32 check_water_grab(struct MarioState *m) {
 }
 
 static s32 act_water_throw(struct MarioState *m) {
+    u16 prevActionTimer;
+
     update_swimming_yaw(m);
     update_swimming_pitch(m);
     update_swimming_speed(m, MIN_SWIM_SPEED);
@@ -798,7 +812,9 @@ static s32 act_water_throw(struct MarioState *m) {
 
     m->marioBodyState->headAngle[0] = approach_s32(m->marioBodyState->headAngle[0], 0, 0x200, 0x200);
 
-    if (m->actionTimer++ == 5) {
+    prevActionTimer = m->actionTimer;
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
+    if (mario_timer_crossed_u16(prevActionTimer, m->actionTimer, 6)) {
         mario_throw_held_object(m);
         queue_rumble_data(3, 50);
     }
@@ -888,7 +904,7 @@ static s32 act_water_shocked(struct MarioState *m) {
     set_camera_shake_from_hit(SHAKE_SHOCK);
 
     if (set_mario_animation(m, MARIO_ANIM_SHOCKED) == 0) {
-        m->actionTimer++;
+        m->actionTimer = mario_increment_timer_u16(m->actionTimer, 6);
         m->flags |= MARIO_METAL_SHOCK;
     }
 
@@ -960,7 +976,7 @@ static s32 act_water_plunge(struct MarioState *m) {
         stateFlags |= 2;
     }
 
-    m->actionTimer++;
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
 
     stationary_slow_down(m);
 
@@ -1043,7 +1059,10 @@ static s32 act_caught_in_whirlpool(struct MarioState *m) {
 
     if ((marioObj->oMarioWhirlpoolPosY += m->vel[1]) < 0.0f) {
         marioObj->oMarioWhirlpoolPosY = 0.0f;
-        if (distance < 16.1f && m->actionTimer++ == 16) {
+        u16 prevActionTimer = m->actionTimer;
+
+        m->actionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
+        if (distance < 16.1f && mario_timer_crossed_u16(prevActionTimer, m->actionTimer, 17)) {
             level_trigger_warp(m, WARP_OP_DEATH);
         }
     }

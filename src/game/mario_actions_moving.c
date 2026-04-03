@@ -785,7 +785,7 @@ void tilt_body_ground_shell(struct MarioState *m, s16 startYaw) {
     val0C->headAngle[2] = -val0C->torsoAngle[2];
 
     marioObj->header.gfx.angle[2] = val0C->torsoAngle[2];
-    marioObj->header.gfx.pos[1] += 45.0f;
+    val0C->gfxPosOffsetY = 45;
 }
 
 s32 act_walking(struct MarioState *m) {
@@ -1428,7 +1428,7 @@ s32 common_slide_action_with_jump(struct MarioState *m, u32 stopAction, u32 jump
             return set_jumping_action(m, jumpAction, 0);
         }
     } else {
-        m->actionTimer++;
+        m->actionTimer = mario_increment_timer_u16(m->actionTimer, 5);
     }
 
     if (update_sliding(m, 4.0f)) {
@@ -1467,7 +1467,7 @@ s32 act_crouch_slide(struct MarioState *m) {
     }
 
     if (m->actionTimer < 30) {
-        m->actionTimer++;
+        m->actionTimer = mario_increment_timer_u16(m->actionTimer, 30);
         if (m->input & INPUT_A_PRESSED) {
             if (m->forwardVel > 10.0f) {
                 return set_jumping_action(m, ACT_LONG_JUMP, 0);
@@ -1533,7 +1533,7 @@ s32 stomach_slide_action(struct MarioState *m, u32 stopAction, u32 airAction, s3
                 m, m->forwardVel >= 0.0f ? ACT_FORWARD_ROLLOUT : ACT_BACKWARD_ROLLOUT, 0);
         }
     } else {
-        m->actionTimer++;
+        m->actionTimer = mario_increment_timer_u16(m->actionTimer, 5);
     }
 
     if (update_sliding(m, 4.0f)) {
@@ -1776,8 +1776,13 @@ s32 common_landing_cancels(struct MarioState *m, struct LandingAction *landingAc
         return set_mario_action(m, landingAction->endAction, 0);
     }
 
-    if (++m->actionTimer >= landingAction->numFrames) {
-        return set_mario_action(m, landingAction->endAction, 0);
+    {
+        u16 prevActionTimer = m->actionTimer;
+
+        m->actionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
+        if (mario_timer_crossed_u16(prevActionTimer, m->actionTimer, landingAction->numFrames)) {
+            return set_mario_action(m, landingAction->endAction, 0);
+        }
     }
 
     if (m->input & INPUT_A_PRESSED) {
@@ -1915,7 +1920,11 @@ s32 act_backflip_land(struct MarioState *m) {
 
 s32 quicksand_jump_land_action(struct MarioState *m, s32 animation1, s32 animation2, u32 endAction,
                                u32 airAction) {
-    if (m->actionTimer++ < 6) {
+    u16 prevActionTimer = m->actionTimer;
+
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
+
+    if (prevActionTimer < 6) {
         m->quicksandDepth -= (7 - m->actionTimer) * 0.8f;
         if (m->quicksandDepth < 1.0f) {
             m->quicksandDepth = 1.1f;

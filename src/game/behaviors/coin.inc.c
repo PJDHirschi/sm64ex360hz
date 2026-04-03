@@ -212,11 +212,12 @@ void bhv_coin_formation_loop(void) {
 }
 
 void coin_inside_boo_act_1(void) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     cur_obj_update_floor_and_walls();
     cur_obj_if_hit_wall_bounce_away();
     if (o->oMoveFlags & OBJ_MOVE_BOUNCE)
         cur_obj_play_sound_2(SOUND_GENERAL_COIN_DROP);
-    if (o->oTimer > 90 || (o->oMoveFlags & OBJ_MOVE_LANDED)) {
+    if (nextTimer > 90 || (o->oMoveFlags & OBJ_MOVE_LANDED)) {
         obj_set_hitbox(o, &sYellowCoinHitbox);
         cur_obj_become_tangible();
         cur_obj_set_behavior(bhvYellowCoin);

@@ -24,7 +24,7 @@ s32 cap_set_hitbox(void) {
 }
 
 void cap_despawn(void) {
-    if (o->oTimer > 300) {
+    if (obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF) > 300) {
         obj_flicker_and_disappear(o, 300);
     }
 }
@@ -67,16 +67,17 @@ void cap_check_quicksand(void) {
 }
 
 void cap_sink_quicksand(void) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     switch (o->oAction) {
         case 10:
-            if (o->oTimer < 10) {
+            if (nextTimer < 10) {
                 o->oGraphYOffset += -1.0f;
                 o->oFaceAnglePitch = 0x2000;
             }
             break;
 
         case 11:
-            if (o->oTimer < 10)
+            if (nextTimer < 10)
                 o->oGraphYOffset += -3.0f;
 
             o->oFaceAnglePitch = 0x2000;
@@ -84,14 +85,14 @@ void cap_sink_quicksand(void) {
 
         case 12:
             o->oGraphYOffset += -1.0f;
-            if (o->oTimer >= 21)
+            if (nextTimer >= 21)
                 o->activeFlags = ACTIVE_FLAG_DEACTIVATED;
 
             break;
 
         case 13:
             o->oGraphYOffset += -6.0f;
-            if (o->oTimer >= 21)
+            if (nextTimer >= 21)
                 o->activeFlags = ACTIVE_FLAG_DEACTIVATED;
 
             o->oFaceAnglePitch = 0x2000;
@@ -146,7 +147,7 @@ void bhv_wing_vanish_cap_loop(void) {
             break;
     }
 
-    if (o->oTimer > 20)
+    if (obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF) > 20)
         cur_obj_become_tangible();
 
     cap_despawn();
@@ -181,7 +182,7 @@ void bhv_metal_cap_loop(void) {
             break;
     }
 
-    if (o->oTimer > 20)
+    if (obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF) > 20)
         cur_obj_become_tangible();
 
     cap_set_hitbox();

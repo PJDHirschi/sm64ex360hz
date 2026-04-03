@@ -8,6 +8,8 @@
 
 extern struct GraphNodeObject gMirrorMario;
 extern struct MarioBodyState gBodyStates[2];
+extern struct MarioBodyState gPrevBodyStates[2];
+void mario_snapshot_body_states(void);
 
 Gfx *geo_draw_mario_head_goddard(s32 callContext, struct GraphNode *node, Mat4 *c);
 void bhv_toad_message_loop(void);

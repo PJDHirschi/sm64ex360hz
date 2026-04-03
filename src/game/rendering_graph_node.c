@@ -1,11 +1,20 @@
 #include <PR/ultratypes.h>
 
 #include "area.h"
+#include "behavior_data.h"
+#include "camera.h"
+#include "course_table.h"
+#include "engine/behavior_script.h"
 #include "engine/math_util.h"
 #include "game_init.h"
+#include "geo_misc.h"
 #include "gfx_dimensions.h"
+#include "level_table.h"
+#include "level_update.h"
 #include "main.h"
 #include "memory.h"
+#include "mario_misc.h"
+#include "object_list_processor.h"
 #include "print.h"
 #include "rendering_graph_node.h"
 #include "shadow.h"
@@ -49,9 +58,17 @@ struct GeoAnimState {
     /*0x00*/ u8 type;
     /*0x01*/ u8 enabled;
     /*0x02*/ s16 frame;
-    /*0x04*/ f32 translationMultiplier;
-    /*0x08*/ u16 *attribute;
-    /*0x0C*/ s16 *data;
+    /*0x04*/ s16 prevFrame;
+    /*0x08*/ s32 frameFixed;
+    /*0x0C*/ s32 prevFrameFixed;
+    /*0x10*/ f32 interpolation;
+    /*0x14*/ f32 translationMultiplier;
+    /*0x18*/ u16 *attribute;
+    /*0x1C*/ s16 *data;
+    /*0x20*/ u8 crossBlend;
+    /*0x21*/ u8 unused21[3];
+    /*0x24*/ u16 *prevAttribute;
+    /*0x28*/ s16 *prevData;
 };
 
 // For some reason, this is a GeoAnimState struct, but the current state consists
@@ -61,9 +78,722 @@ struct GeoAnimState gGeoTempState;
 u8 gCurAnimType;
 u8 gCurAnimEnabled;
 s16 gCurrAnimFrame;
+s16 gPrevAnimFrame;
+static s32 gCurrAnimFrameFixed;
+static s32 gPrevAnimFrameFixed;
+static s32 gRenderAnimFrameFixed;
+f32 gCurAnimInterpolation;
 f32 gCurAnimTranslationMultiplier;
 u16 *gCurrAnimAttribute;
 s16 *gCurAnimData;
+static u8 gCurAnimCrossBlend;
+static u16 *gPrevAnimAttribute;
+static s16 *gPrevAnimData;
+static s32 gCurDisableMarioAnimHorizontalRootTranslation;
+
+static Vec3f sPrevObjectPos[OBJECT_POOL_CAPACITY];
+static Vec3s sPrevObjectAngle[OBJECT_POOL_CAPACITY];
+static Vec3f sPrevObjectScale[OBJECT_POOL_CAPACITY];
+static Mat4 sPrevObjectThrowMatrix[OBJECT_POOL_CAPACITY];
+static s32 sPrevObjectThrowMatrixValid[OBJECT_POOL_CAPACITY];
+static Mat4 sCurrObjectThrowMatrix[OBJECT_POOL_CAPACITY];
+static s32 sCurrObjectThrowMatrixValid[OBJECT_POOL_CAPACITY];
+static s16 sPrevObjectAnimFrame[OBJECT_POOL_CAPACITY];
+static s32 sPrevObjectAnimFrameFixed[OBJECT_POOL_CAPACITY];
+static s32 sPrevObjectAnimState[OBJECT_POOL_CAPACITY];
+static s32 sRenderObjectAnimFrameFixed[OBJECT_POOL_CAPACITY];
+static s16 sRenderObjectAnimId[OBJECT_POOL_CAPACITY];
+static struct Animation *sPrevObjectAnim[OBJECT_POOL_CAPACITY];
+static Vec3f sPrevCameraPos;
+static Vec3f sPrevCameraFocus;
+static s16 sPrevCameraRoll;
+static f32 sPrevCameraFov;
+static Mat4 sPrevMarioThrowMatrix;
+static s32 sPrevMarioThrowMatrixValid;
+static Vec3f sPrevMarioRootPos;
+static Vec3s sPrevMarioRootAngle;
+static Mat4 sCurrMarioThrowMatrix;
+static Vec3f sCurrMarioRootPos;
+static Vec3s sCurrMarioRootAngle;
+static s32 sCurrMarioThrowMatrixValid;
+static s32 sMarioRootSnapshotValid;
+
+static s32 should_use_high_refresh_gameplay_path(void);
+static s32 should_use_mario_root_snapshots(void);
+
+static void vec3f_lerp(Vec3f dst, const Vec3f a, const Vec3f b, f32 t) {
+    dst[0] = a[0] + (b[0] - a[0]) * t;
+    dst[1] = a[1] + (b[1] - a[1]) * t;
+    dst[2] = a[2] + (b[2] - a[2]) * t;
+}
+
+static void mat4_lerp(Mat4 dst, Mat4 a, Mat4 b, f32 t) {
+    s32 i;
+    s32 j;
+
+    for (i = 0; i < 4; i++) {
+        for (j = 0; j < 4; j++) {
+            dst[i][j] = a[i][j] + (b[i][j] - a[i][j]) * t;
+        }
+    }
+}
+
+static f32 vec3f_dist_sq(const Vec3f a, const Vec3f b) {
+    f32 dx = b[0] - a[0];
+    f32 dy = b[1] - a[1];
+    f32 dz = b[2] - a[2];
+    return dx * dx + dy * dy + dz * dz;
+}
+
+static void vec3f_predict_forward(Vec3f dst, const Vec3f prev, const Vec3f curr, f32 t) {
+    dst[0] = curr[0] + (curr[0] - prev[0]) * t;
+    dst[1] = curr[1] + (curr[1] - prev[1]) * t;
+    dst[2] = curr[2] + (curr[2] - prev[2]) * t;
+}
+
+static s16 lerp_s16_angle(s16 a, s16 b, f32 t) {
+    s16 diff = (s16) (b - a);
+    return a + (s16) (diff * t);
+}
+
+static s16 predict_s16_angle(s16 prev, s16 curr, f32 t) {
+    s16 diff = (s16) (curr - prev);
+    return curr + (s16) (diff * t);
+}
+
+static void vec3s_lerp_angle(Vec3s dst, const Vec3s a, const Vec3s b, f32 t) {
+    dst[0] = lerp_s16_angle(a[0], b[0], t);
+    dst[1] = lerp_s16_angle(a[1], b[1], t);
+    dst[2] = lerp_s16_angle(a[2], b[2], t);
+}
+
+static f32 get_interpolated_mario_root_y_offset(void) {
+    return gPrevBodyStates[0].gfxPosOffsetY
+           + (gBodyStates[0].gfxPosOffsetY - gPrevBodyStates[0].gfxPosOffsetY)
+                 * gRenderInterpolationFactor;
+}
+
+static void get_interpolated_mario_root_transform(Vec3f outPos, Vec3s outAngle) {
+    if (sMarioRootSnapshotValid && should_use_mario_root_snapshots()) {
+        vec3f_lerp(outPos, sPrevMarioRootPos, sCurrMarioRootPos, gRenderInterpolationFactor);
+        vec3s_lerp_angle(outAngle, sPrevMarioRootAngle, sCurrMarioRootAngle,
+                         gRenderInterpolationFactor);
+    } else {
+        vec3f_copy(outPos, gMarioObject->header.gfx.pos);
+        vec3s_copy(outAngle, gMarioObject->header.gfx.angle);
+    }
+
+    outPos[1] += get_interpolated_mario_root_y_offset();
+}
+
+static void vec3s_predict_forward_angle(Vec3s dst, const Vec3s prev, const Vec3s curr, f32 t) {
+    dst[0] = predict_s16_angle(prev[0], curr[0], t);
+    dst[1] = predict_s16_angle(prev[1], curr[1], t);
+    dst[2] = predict_s16_angle(prev[2], curr[2], t);
+}
+
+static f32 smoothstep(f32 t) {
+    if (t <= 0.0f) {
+        return 0.0f;
+    }
+    if (t >= 1.0f) {
+        return 1.0f;
+    }
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static s32 should_disable_mario_visual_interpolation(void) {
+    if (gMarioState == NULL) {
+        return FALSE;
+    }
+
+    switch (gMarioState->action) {
+        case ACT_UNLOCKING_KEY_DOOR:
+        case ACT_UNLOCKING_STAR_DOOR:
+        case ACT_ENTERING_STAR_DOOR:
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+static s32 is_door_like_object(struct Object *obj) {
+    const BehaviorScript *behavior;
+
+    if (obj == NULL) {
+        return FALSE;
+    }
+
+    behavior = obj->behavior;
+    return behavior == segmented_to_virtual(bhvDoor)
+           || behavior == segmented_to_virtual(bhvDoorWarp)
+           || behavior == segmented_to_virtual(bhvStarDoor);
+}
+
+static s32 should_disable_object_transform_interpolation(struct Object *obj) {
+    if (obj == NULL) {
+        return FALSE;
+    }
+
+    if (is_door_like_object(obj)) {
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+static s32 should_interpolate_object_render_state(struct Object *obj) {
+    if (!should_use_high_refresh_gameplay_path() || obj == NULL) {
+        return FALSE;
+    }
+
+    if (obj == gMarioObject) {
+        return !should_disable_mario_visual_interpolation();
+    }
+
+    return TRUE;
+}
+
+static s32 should_use_mario_root_snapshots(void) {
+    return should_interpolate_object_render_state(gMarioObject);
+}
+
+static s32 should_disable_mario_anim_root_translation(void) {
+    return should_interpolate_object_render_state(gMarioObject);
+}
+
+static s32 should_use_mario_throw_matrix_for_render(void) {
+    return !should_use_high_refresh_gameplay_path();
+}
+
+static s32 should_force_object_interpolation(struct Object *obj) {
+    return (gMarioState != NULL && obj != NULL && obj == gMarioState->riddenObj);
+}
+
+static f32 sample_animation_value_at_frame_from_data(s32 frame, u16 *attribute, s16 *animData) {
+    u16 *animAttribute = attribute;
+    s32 maxFrame = animAttribute[0];
+
+    if (maxFrame <= 0) {
+        return 0.0f;
+    }
+
+    if (frame < 0) {
+        frame = 0;
+    } else if (frame >= maxFrame) {
+        frame = maxFrame - 1;
+    }
+
+    return (f32) animData[retrieve_animation_index(frame, &animAttribute)];
+}
+
+static f32 sample_animation_value_at_frame(s32 frame, u16 *attribute) {
+    return sample_animation_value_at_frame_from_data(frame, attribute, gCurAnimData);
+}
+
+static f32 sample_animation_value_linear_at_fixed_from_data(s32 frameFixed, u16 *attribute,
+                                                            s16 *animData) {
+    s32 frame = GET_HIGH_S16_OF_32(frameFixed);
+    f32 p1 = sample_animation_value_at_frame_from_data(frame, attribute, animData);
+    f32 p2 = sample_animation_value_at_frame_from_data(frame + 1, attribute, animData);
+    f32 t = (f32) (frameFixed & 0xFFFF) / 65536.0f;
+
+    return p1 + (p2 - p1) * t;
+}
+
+static f32 sample_animation_value_linear_at_fixed(s32 frameFixed, u16 *attribute) {
+    return sample_animation_value_linear_at_fixed_from_data(frameFixed, attribute, gCurAnimData);
+}
+
+static f32 lerp_animation_angle_values(f32 a, f32 b, f32 t) {
+    s16 start = (s16) a;
+    s16 end = (s16) b;
+    s16 diff = (s16) (end - start);
+
+    return start + diff * t;
+}
+
+static f32 sample_animation_angle_linear_at_fixed_from_data(s32 frameFixed, u16 *attribute,
+                                                            s16 *animData) {
+    s32 frame = GET_HIGH_S16_OF_32(frameFixed);
+    f32 p1 = sample_animation_value_at_frame_from_data(frame, attribute, animData);
+    f32 p2 = sample_animation_value_at_frame_from_data(frame + 1, attribute, animData);
+    f32 t = (f32) (frameFixed & 0xFFFF) / 65536.0f;
+
+    return lerp_animation_angle_values(p1, p2, t);
+}
+
+static f32 catmull_rom_f32(f32 p0, f32 p1, f32 p2, f32 p3, f32 t) {
+    f32 t2 = t * t;
+    f32 t3 = t2 * t;
+
+    return 0.5f * ((2.0f * p1) + ((p2 - p0) * t) + ((2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2)
+                   + ((-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3));
+}
+
+static f32 catmull_rom_angle(f32 p0, f32 p1, f32 p2, f32 p3, f32 t) {
+    return catmull_rom_f32(p0, p1, p2, p3, t);
+}
+
+static s32 should_use_linear_animation_sampling(void) {
+    return should_interpolate_object_render_state((struct Object *) gCurGraphNodeObject);
+}
+
+static f32 sample_animation_value(u16 **attribute, u8 isRotation) {
+    s32 frameFixed;
+    s16 frame;
+    f32 p1;
+    f32 p2;
+    f32 t;
+    UNUSED u8 unusedIsRotation = isRotation;
+
+    if (gCurAnimInterpolation <= 0.0f) {
+        return gCurAnimData[retrieve_animation_index(gCurrAnimFrame, attribute)];
+    }
+
+    frameFixed = gRenderAnimFrameFixed;
+    frame = GET_HIGH_S16_OF_32(frameFixed);
+
+    if (should_use_linear_animation_sampling()) {
+        f32 prevValue;
+        f32 currValue = isRotation
+                            ? sample_animation_angle_linear_at_fixed_from_data(gCurrAnimFrameFixed,
+                                                                               *attribute,
+                                                                               gCurAnimData)
+                            : sample_animation_value_linear_at_fixed(gCurrAnimFrameFixed, *attribute);
+
+        if (gCurAnimCrossBlend && gPrevAnimAttribute != NULL && gPrevAnimData != NULL) {
+            prevValue = isRotation
+                            ? sample_animation_angle_linear_at_fixed_from_data(gPrevAnimFrameFixed,
+                                                                               gPrevAnimAttribute,
+                                                                               gPrevAnimData)
+                            : sample_animation_value_linear_at_fixed_from_data(gPrevAnimFrameFixed,
+                                                                                gPrevAnimAttribute,
+                                                                                gPrevAnimData);
+            gPrevAnimAttribute += 2;
+        } else {
+            prevValue = isRotation
+                            ? sample_animation_angle_linear_at_fixed_from_data(gPrevAnimFrameFixed,
+                                                                               *attribute,
+                                                                               gCurAnimData)
+                            : sample_animation_value_linear_at_fixed(gPrevAnimFrameFixed, *attribute);
+        }
+
+        *attribute += 2;
+        if (isRotation) {
+            return lerp_animation_angle_values(prevValue, currValue, gRenderInterpolationFactor);
+        }
+
+        return prevValue + (currValue - prevValue) * gRenderInterpolationFactor;
+    }
+
+    p1 = sample_animation_value_at_frame(frame, *attribute);
+    p2 = sample_animation_value_at_frame(frame + 1, *attribute);
+    *attribute += 2;
+    t = (f32) (frameFixed & 0xFFFF) / 65536.0f;
+
+    if (isRotation) {
+        f32 p0 = sample_animation_value_at_frame(frame - 1, *attribute - 2);
+        f32 p3 = sample_animation_value_at_frame(frame + 2, *attribute - 2);
+        return catmull_rom_angle(p0, p1, p2, p3, t);
+    }
+
+    {
+        f32 p0 = sample_animation_value_at_frame(frame - 1, *attribute - 2);
+        f32 p3 = sample_animation_value_at_frame(frame + 2, *attribute - 2);
+        return catmull_rom_f32(p0, p1, p2, p3, t);
+    }
+}
+
+static void geo_advance_animation_state_once_per_tick(struct Object *ownerObj,
+                                                      struct GraphNodeObject_sub *node,
+                                                      s32 hasAnimation) {
+    s32 deltaFrames = (ownerObj != NULL) ? obj_get_delta_frame_count_for_object(ownerObj) : 0;
+
+    if (node->animTimer == gAreaUpdateCounter) {
+        return;
+    }
+
+    if (hasAnimation != 0) {
+        node->animFrame = geo_update_animation_frame(node, &node->animFrameAccelAssist, deltaFrames);
+    }
+
+    node->animTimer = gAreaUpdateCounter;
+}
+
+static s32 get_anim_frame_fixed(struct GraphNodeObject_sub *node) {
+    if (node->animAccel != 0 && GET_HIGH_S16_OF_32(node->animFrameAccelAssist) == node->animFrame) {
+        return node->animFrameAccelAssist;
+    }
+
+    return (s32) node->animFrame << 16;
+}
+
+static s32 get_next_anim_frame_fixed(struct GraphNodeObject_sub *node) {
+    s32 result;
+    struct Animation *anim = node->curAnim;
+
+    if (anim == NULL || (anim->flags & ANIM_FLAG_2)) {
+        return get_anim_frame_fixed(node);
+    }
+
+    if (anim->flags & ANIM_FLAG_FORWARD) {
+        if (node->animAccel != 0 && GET_HIGH_S16_OF_32(node->animFrameAccelAssist) == node->animFrame) {
+            result = get_anim_frame_fixed(node) - node->animAccel;
+        } else {
+            result = ((s32) node->animFrame - 1) << 16;
+        }
+
+        if (GET_HIGH_S16_OF_32(result) < anim->unk06) {
+            if (anim->flags & ANIM_FLAG_NOLOOP) {
+                SET_HIGH_S16_OF_32(result, anim->unk06);
+            } else {
+                SET_HIGH_S16_OF_32(result, anim->unk08 - 1);
+            }
+        }
+    } else {
+        if (node->animAccel != 0 && GET_HIGH_S16_OF_32(node->animFrameAccelAssist) == node->animFrame) {
+            result = get_anim_frame_fixed(node) + node->animAccel;
+        } else {
+            result = ((s32) node->animFrame + 1) << 16;
+        }
+
+        if (GET_HIGH_S16_OF_32(result) >= anim->unk08) {
+            if (anim->flags & ANIM_FLAG_NOLOOP) {
+                SET_HIGH_S16_OF_32(result, anim->unk08 - 1);
+            } else {
+                SET_HIGH_S16_OF_32(result, anim->unk06);
+            }
+        }
+    }
+
+    return result;
+}
+
+static s32 advance_anim_frame_fixed_by_delta(struct GraphNodeObject_sub *node, s32 frameFixed, f32 deltaFrames) {
+    s32 deltaFixed;
+    s32 result;
+    s32 wholeSpanFixed;
+    struct Animation *anim = node->curAnim;
+
+    if (anim == NULL || deltaFrames <= 0.0f || (anim->flags & ANIM_FLAG_2)) {
+        return get_anim_frame_fixed(node);
+    }
+
+    if ((node->animAccel != 0) && (GET_HIGH_S16_OF_32(node->animFrameAccelAssist) == node->animFrame)) {
+        deltaFixed = (anim->flags & ANIM_FLAG_FORWARD) ? -node->animAccel : node->animAccel;
+    } else {
+        deltaFixed = (anim->flags & ANIM_FLAG_FORWARD) ? -(1 << 16) : (1 << 16);
+    }
+
+    result = frameFixed + (s32) (deltaFixed * deltaFrames);
+
+    if (anim->flags & ANIM_FLAG_NOLOOP) {
+        if (GET_HIGH_S16_OF_32(result) < anim->unk06) {
+            SET_HIGH_S16_OF_32(result, anim->unk06);
+            result &= 0xFFFF0000;
+        } else if (GET_HIGH_S16_OF_32(result) >= anim->unk08) {
+            SET_HIGH_S16_OF_32(result, anim->unk08 - 1);
+            result = (result & 0xFFFF0000) | 0xFFFF;
+        }
+        return result;
+    }
+
+    wholeSpanFixed = (anim->unk08 - anim->unk06) << 16;
+    if (wholeSpanFixed <= 0) {
+        return get_anim_frame_fixed(node);
+    }
+
+    while (GET_HIGH_S16_OF_32(result) < anim->unk06) {
+        result += wholeSpanFixed;
+    }
+    while (GET_HIGH_S16_OF_32(result) >= anim->unk08) {
+        result -= wholeSpanFixed;
+    }
+
+    return result;
+}
+
+static s32 interpolate_anim_frame_fixed(struct GraphNodeObject_sub *node, s32 prevFrameFixed,
+                                        s32 currFrameFixed, f32 t) {
+    s32 spanFixed;
+    s32 interpolatedFrameFixed;
+    struct Animation *anim = node->curAnim;
+
+    if (anim == NULL || t <= 0.0f || (anim->flags & ANIM_FLAG_2)) {
+        return prevFrameFixed;
+    }
+
+    if (t >= 1.0f) {
+        return currFrameFixed;
+    }
+
+    if (!(anim->flags & ANIM_FLAG_NOLOOP)) {
+        spanFixed = (anim->unk08 - anim->unk06) << 16;
+        if (spanFixed > 0) {
+            if (anim->flags & ANIM_FLAG_FORWARD) {
+                if (currFrameFixed > prevFrameFixed) {
+                    currFrameFixed -= spanFixed;
+                }
+            } else if (currFrameFixed < prevFrameFixed) {
+                currFrameFixed += spanFixed;
+            }
+        }
+    }
+
+    interpolatedFrameFixed =
+        prevFrameFixed + (s32) ((currFrameFixed - prevFrameFixed) * t);
+
+    if (!(anim->flags & ANIM_FLAG_NOLOOP)) {
+        spanFixed = (anim->unk08 - anim->unk06) << 16;
+        if (spanFixed > 0) {
+            while (GET_HIGH_S16_OF_32(interpolatedFrameFixed) < anim->unk06) {
+                interpolatedFrameFixed += spanFixed;
+            }
+            while (GET_HIGH_S16_OF_32(interpolatedFrameFixed) >= anim->unk08) {
+                interpolatedFrameFixed -= spanFixed;
+            }
+        }
+    }
+
+    return interpolatedFrameFixed;
+}
+
+static s32 should_use_forward_animation_prediction(struct GraphNodeObject_sub *node, struct Animation *anim,
+                                                   s32 objectIndex) {
+    UNUSED struct GraphNodeObject_sub *unusedNode = node;
+    UNUSED struct Animation *unusedAnim = anim;
+    UNUSED s32 unusedObjectIndex = objectIndex;
+
+    return FALSE;
+}
+
+static s32 should_use_high_refresh_gameplay_path(void) {
+    if (gCurrentArea == NULL) {
+        return FALSE;
+    }
+
+    if (gCurrCourseNum != COURSE_NONE) {
+        return TRUE;
+    }
+
+    if (gCurrLevelNum == LEVEL_CASTLE || gCurrLevelNum == LEVEL_CASTLE_GROUNDS
+        || gCurrLevelNum == LEVEL_CASTLE_COURTYARD) {
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+void geo_prepare_frame_interpolation(void) {
+    s32 i;
+
+    for (i = 0; i < OBJECT_POOL_CAPACITY; i++) {
+        vec3f_copy(sPrevObjectPos[i], gObjectPool[i].header.gfx.pos);
+        vec3s_copy(sPrevObjectAngle[i], gObjectPool[i].header.gfx.angle);
+        vec3f_copy(sPrevObjectScale[i], gObjectPool[i].header.gfx.scale);
+        if (sCurrObjectThrowMatrixValid[i]) {
+            mtxf_copy(sPrevObjectThrowMatrix[i], sCurrObjectThrowMatrix[i]);
+            sPrevObjectThrowMatrixValid[i] = TRUE;
+        } else if (gObjectPool[i].header.gfx.throwMatrix != NULL) {
+            mtxf_copy(sPrevObjectThrowMatrix[i], *gObjectPool[i].header.gfx.throwMatrix);
+            sPrevObjectThrowMatrixValid[i] = TRUE;
+        } else {
+            sPrevObjectThrowMatrixValid[i] = FALSE;
+        }
+        sCurrObjectThrowMatrixValid[i] = FALSE;
+        sPrevObjectAnimFrame[i] = gObjectPool[i].header.gfx.unk38.animFrame;
+        sPrevObjectAnimFrameFixed[i] = get_anim_frame_fixed(&gObjectPool[i].header.gfx.unk38);
+        sPrevObjectAnimState[i] = gObjectPool[i].oAnimState;
+        sPrevObjectAnim[i] = gObjectPool[i].header.gfx.unk38.curAnim;
+        if (sRenderObjectAnimId[i] != gObjectPool[i].header.gfx.unk38.animID) {
+            sRenderObjectAnimId[i] = gObjectPool[i].header.gfx.unk38.animID;
+            sRenderObjectAnimFrameFixed[i] = sPrevObjectAnimFrameFixed[i];
+        }
+    }
+
+    vec3f_copy(sPrevCameraPos, gLakituState.pos);
+    vec3f_copy(sPrevCameraFocus, gLakituState.focus);
+    sPrevCameraRoll = gLakituState.roll;
+    if (gCurGraphNodeCamFrustum != NULL) {
+        sPrevCameraFov = gCurGraphNodeCamFrustum->fov;
+    }
+
+    if (sMarioRootSnapshotValid) {
+        vec3f_copy(sPrevMarioRootPos, sCurrMarioRootPos);
+        vec3s_copy(sPrevMarioRootAngle, sCurrMarioRootAngle);
+        if (sCurrMarioThrowMatrixValid) {
+            mtxf_copy(sPrevMarioThrowMatrix, sCurrMarioThrowMatrix);
+            sPrevMarioThrowMatrixValid = TRUE;
+        } else {
+            sPrevMarioThrowMatrixValid = FALSE;
+        }
+    } else if (gMarioObject != NULL) {
+        vec3f_copy(sPrevMarioRootPos, gMarioObject->header.gfx.pos);
+        vec3s_copy(sPrevMarioRootAngle, gMarioObject->header.gfx.angle);
+        if (gMarioObject->header.gfx.throwMatrix != NULL) {
+            mtxf_copy(sPrevMarioThrowMatrix, *gMarioObject->header.gfx.throwMatrix);
+            sPrevMarioThrowMatrixValid = TRUE;
+        } else {
+            sPrevMarioThrowMatrixValid = FALSE;
+        }
+    } else {
+        sPrevMarioThrowMatrixValid = FALSE;
+    }
+}
+
+void geo_capture_current_mario_root_state(void) {
+    if (gMarioObject == NULL) {
+        sMarioRootSnapshotValid = FALSE;
+        sCurrMarioThrowMatrixValid = FALSE;
+        return;
+    }
+
+    vec3f_copy(sCurrMarioRootPos, gMarioObject->header.gfx.pos);
+    vec3s_copy(sCurrMarioRootAngle, gMarioObject->header.gfx.angle);
+
+    if (gMarioObject->header.gfx.throwMatrix != NULL) {
+        mtxf_copy(sCurrMarioThrowMatrix, *gMarioObject->header.gfx.throwMatrix);
+        sCurrMarioThrowMatrixValid = TRUE;
+    } else {
+        sCurrMarioThrowMatrixValid = FALSE;
+    }
+
+    if (!sMarioRootSnapshotValid) {
+        vec3f_copy(sPrevMarioRootPos, sCurrMarioRootPos);
+        vec3s_copy(sPrevMarioRootAngle, sCurrMarioRootAngle);
+        if (sCurrMarioThrowMatrixValid) {
+            mtxf_copy(sPrevMarioThrowMatrix, sCurrMarioThrowMatrix);
+            sPrevMarioThrowMatrixValid = TRUE;
+        } else {
+            sPrevMarioThrowMatrixValid = FALSE;
+        }
+    }
+
+    sMarioRootSnapshotValid = TRUE;
+}
+
+void geo_advance_render_animation_time(UNUSED f32 renderDeltaFrames) {
+}
+
+void geo_sync_visual_animation_state(struct GraphNodeObject_sub *animInfo) {
+    s32 i;
+
+    if (animInfo == NULL) {
+        return;
+    }
+
+    for (i = 0; i < OBJECT_POOL_CAPACITY; i++) {
+        if (&gObjectPool[i].header.gfx.unk38 == animInfo) {
+            sRenderObjectAnimId[i] = animInfo->animID;
+            sRenderObjectAnimFrameFixed[i] = get_anim_frame_fixed(animInfo);
+            sPrevObjectAnimFrame[i] = animInfo->animFrame;
+            sPrevObjectAnimFrameFixed[i] = sRenderObjectAnimFrameFixed[i];
+            sPrevObjectAnim[i] = animInfo->curAnim;
+            return;
+        }
+    }
+}
+
+void geo_sync_animation_frame_assists(void) {
+    s32 i;
+
+    for (i = 0; i < OBJECT_POOL_CAPACITY; i++) {
+        struct GraphNodeObject_sub *animInfo = &gObjectPool[i].header.gfx.unk38;
+        if (animInfo->curAnim == NULL) {
+            continue;
+        }
+
+        if (GET_HIGH_S16_OF_32(animInfo->animFrameAccelAssist) != animInfo->animFrame) {
+            animInfo->animFrameAccelAssist = (s32) animInfo->animFrame << 16;
+        }
+    }
+}
+
+void geo_finalize_animation_states(void) {
+    s32 i;
+
+    for (i = 0; i < OBJECT_POOL_CAPACITY; i++) {
+        struct Object *obj = &gObjectPool[i];
+        struct GraphNodeObject_sub *animInfo = &obj->header.gfx.unk38;
+        s32 hasAnimation = (obj->header.gfx.node.flags & GRAPH_RENDER_HAS_ANIMATION) != 0;
+
+        if (obj->activeFlags == ACTIVE_FLAG_DEACTIVATED || animInfo->curAnim == NULL || !hasAnimation) {
+            continue;
+        }
+
+        geo_advance_animation_state_once_per_tick(obj, animInfo, hasAnimation);
+    }
+}
+
+s16 geo_get_prev_object_anim_frame(struct Object *obj) {
+    if (obj >= &gObjectPool[0] && obj < &gObjectPool[OBJECT_POOL_CAPACITY]) {
+        return sPrevObjectAnimFrame[obj - &gObjectPool[0]];
+    }
+
+    return obj->header.gfx.unk38.animFrame;
+}
+
+s16 geo_get_interpolated_object_anim_frame(struct Object *obj) {
+    s32 objectIndex;
+    s32 interpolatedFrameFixed;
+
+    if (!(obj >= &gObjectPool[0] && obj < &gObjectPool[OBJECT_POOL_CAPACITY])) {
+        return obj->header.gfx.unk38.animFrame;
+    }
+
+    objectIndex = obj - &gObjectPool[0];
+    interpolatedFrameFixed = interpolate_anim_frame_fixed(&obj->header.gfx.unk38,
+                                                          sPrevObjectAnimFrameFixed[objectIndex],
+                                                          get_anim_frame_fixed(&obj->header.gfx.unk38),
+                                                          gRenderInterpolationFactor);
+
+    return GET_HIGH_S16_OF_32(interpolatedFrameFixed);
+}
+
+s32 geo_get_prev_object_anim_state(struct Object *obj) {
+    if (obj >= &gObjectPool[0] && obj < &gObjectPool[OBJECT_POOL_CAPACITY]) {
+        return sPrevObjectAnimState[obj - &gObjectPool[0]];
+    }
+
+    return obj->oAnimState;
+}
+
+void geo_sync_object_interpolation_state(struct Object *obj) {
+    s32 objectIndex;
+
+    if (obj < &gObjectPool[0] || obj >= &gObjectPool[OBJECT_POOL_CAPACITY]) {
+        return;
+    }
+
+    objectIndex = obj - &gObjectPool[0];
+    vec3f_copy(sPrevObjectPos[objectIndex], obj->header.gfx.pos);
+    vec3s_copy(sPrevObjectAngle[objectIndex], obj->header.gfx.angle);
+    vec3f_copy(sPrevObjectScale[objectIndex], obj->header.gfx.scale);
+    if (obj->header.gfx.throwMatrix != NULL) {
+        mtxf_copy(sPrevObjectThrowMatrix[objectIndex], *obj->header.gfx.throwMatrix);
+        sPrevObjectThrowMatrixValid[objectIndex] = TRUE;
+        mtxf_copy(sCurrObjectThrowMatrix[objectIndex], *obj->header.gfx.throwMatrix);
+        sCurrObjectThrowMatrixValid[objectIndex] = TRUE;
+    } else {
+        sPrevObjectThrowMatrixValid[objectIndex] = FALSE;
+        sCurrObjectThrowMatrixValid[objectIndex] = FALSE;
+    }
+    sPrevObjectAnimFrame[objectIndex] = obj->header.gfx.unk38.animFrame;
+    sPrevObjectAnimFrameFixed[objectIndex] = get_anim_frame_fixed(&obj->header.gfx.unk38);
+    sPrevObjectAnimState[objectIndex] = obj->oAnimState;
+    sPrevObjectAnim[objectIndex] = obj->header.gfx.unk38.curAnim;
+    sRenderObjectAnimId[objectIndex] = obj->header.gfx.unk38.animID;
+    sRenderObjectAnimFrameFixed[objectIndex] = sPrevObjectAnimFrameFixed[objectIndex];
+}
+
+void geo_get_interpolated_camera(Vec3f outPos, Vec3f outFocus, s16 *outRoll) {
+    vec3f_lerp(outPos, sPrevCameraPos, gLakituState.pos, gRenderInterpolationFactor);
+    vec3f_lerp(outFocus, sPrevCameraFocus, gLakituState.focus, gRenderInterpolationFactor);
+    if (outRoll != NULL) {
+        *outRoll = lerp_s16_angle(sPrevCameraRoll, gLakituState.roll, gRenderInterpolationFactor);
+    }
+}
 
 struct AllocOnlyPool *gDisplayListHeap;
 
@@ -242,6 +972,7 @@ static void geo_process_perspective(struct GraphNodePerspective *node) {
     if (node->fnNode.node.children != NULL) {
         u16 perspNorm;
         Mtx *mtx = alloc_display_list(sizeof(*mtx));
+        f32 interpolatedFov = node->fov;
 
 #ifdef VERSION_EU
         f32 aspect = ((f32) gCurGraphNodeRoot->width / (f32) gCurGraphNodeRoot->height) * 1.1f;
@@ -249,7 +980,11 @@ static void geo_process_perspective(struct GraphNodePerspective *node) {
         f32 aspect = (f32) gCurGraphNodeRoot->width / (f32) gCurGraphNodeRoot->height;
 #endif
 
-        guPerspective(mtx, &perspNorm, node->fov, aspect, node->near, node->far, 1.0f);
+        if (sPrevCameraFov > 0.0f) {
+            interpolatedFov = sPrevCameraFov + (node->fov - sPrevCameraFov) * gRenderInterpolationFactor;
+        }
+
+        guPerspective(mtx, &perspNorm, interpolatedFov, aspect, node->near, node->far, 1.0f);
         gSPPerspNormalize(gDisplayListHead++, perspNorm);
 
         gSPMatrix(gDisplayListHead++, VIRTUAL_TO_PHYSICAL(mtx), G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH);
@@ -304,15 +1039,22 @@ static void geo_process_camera(struct GraphNodeCamera *node) {
     Mat4 cameraTransform;
     Mtx *rollMtx = alloc_display_list(sizeof(*rollMtx));
     Mtx *mtx = alloc_display_list(sizeof(*mtx));
+    Vec3f cameraPos;
+    Vec3f cameraFocus;
+    s16 cameraRoll;
 
     if (node->fnNode.func != NULL) {
         node->fnNode.func(GEO_CONTEXT_RENDER, &node->fnNode.node, gMatStack[gMatStackIndex]);
     }
-    mtxf_rotate_xy(rollMtx, node->rollScreen);
+    vec3f_lerp(cameraPos, sPrevCameraPos, node->pos, gRenderInterpolationFactor);
+    vec3f_lerp(cameraFocus, sPrevCameraFocus, node->focus, gRenderInterpolationFactor);
+    cameraRoll = lerp_s16_angle(sPrevCameraRoll, node->rollScreen, gRenderInterpolationFactor);
+
+    mtxf_rotate_xy(rollMtx, cameraRoll);
 
     gSPMatrix(gDisplayListHead++, VIRTUAL_TO_PHYSICAL(rollMtx), G_MTX_PROJECTION | G_MTX_MUL | G_MTX_NOPUSH);
 
-    mtxf_lookat(cameraTransform, node->pos, node->focus, node->roll);
+    mtxf_lookat(cameraTransform, cameraPos, cameraFocus, cameraRoll);
     mtxf_mul(gMatStack[gMatStackIndex + 1], cameraTransform, gMatStack[gMatStackIndex]);
     gMatStackIndex++;
     mtxf_to_mtx(mtx, gMatStack[gMatStackIndex]);
@@ -536,33 +1278,40 @@ static void geo_process_animated_part(struct GraphNodeAnimatedPart *node) {
     Vec3s rotation;
     Vec3f translation;
     Mtx *matrixPtr = alloc_display_list(sizeof(*matrixPtr));
+    f32 animX;
+    f32 animY;
+    f32 animZ;
 
     vec3s_copy(rotation, gVec3sZero);
     vec3f_set(translation, node->translation[0], node->translation[1], node->translation[2]);
     if (gCurAnimType == ANIM_TYPE_TRANSLATION) {
-        translation[0] += gCurAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)]
-                          * gCurAnimTranslationMultiplier;
-        translation[1] += gCurAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)]
-                          * gCurAnimTranslationMultiplier;
-        translation[2] += gCurAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)]
-                          * gCurAnimTranslationMultiplier;
+        animX = sample_animation_value(&gCurrAnimAttribute, FALSE) * gCurAnimTranslationMultiplier;
+        animY = sample_animation_value(&gCurrAnimAttribute, FALSE) * gCurAnimTranslationMultiplier;
+        animZ = sample_animation_value(&gCurrAnimAttribute, FALSE) * gCurAnimTranslationMultiplier;
+
+        if (gCurDisableMarioAnimHorizontalRootTranslation) {
+            translation[1] += animY;
+        } else {
+            translation[0] += animX;
+            translation[1] += animY;
+            translation[2] += animZ;
+        }
         gCurAnimType = ANIM_TYPE_ROTATION;
     } else {
         if (gCurAnimType == ANIM_TYPE_LATERAL_TRANSLATION) {
-            translation[0] +=
-                gCurAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)]
-                * gCurAnimTranslationMultiplier;
+            animX = sample_animation_value(&gCurrAnimAttribute, FALSE) * gCurAnimTranslationMultiplier;
             gCurrAnimAttribute += 2;
-            translation[2] +=
-                gCurAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)]
-                * gCurAnimTranslationMultiplier;
+            animZ = sample_animation_value(&gCurrAnimAttribute, FALSE) * gCurAnimTranslationMultiplier;
+            if (!gCurDisableMarioAnimHorizontalRootTranslation) {
+                translation[0] += animX;
+                translation[2] += animZ;
+            }
             gCurAnimType = ANIM_TYPE_ROTATION;
         } else {
             if (gCurAnimType == ANIM_TYPE_VERTICAL_TRANSLATION) {
                 gCurrAnimAttribute += 2;
-                translation[1] +=
-                    gCurAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)]
-                    * gCurAnimTranslationMultiplier;
+                translation[1] += sample_animation_value(&gCurrAnimAttribute, FALSE)
+                                  * gCurAnimTranslationMultiplier;
                 gCurrAnimAttribute += 2;
                 gCurAnimType = ANIM_TYPE_ROTATION;
             } else if (gCurAnimType == ANIM_TYPE_NO_TRANSLATION) {
@@ -573,9 +1322,9 @@ static void geo_process_animated_part(struct GraphNodeAnimatedPart *node) {
     }
 
     if (gCurAnimType == ANIM_TYPE_ROTATION) {
-        rotation[0] = gCurAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)];
-        rotation[1] = gCurAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)];
-        rotation[2] = gCurAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)];
+        rotation[0] = (s16) round_float(sample_animation_value(&gCurrAnimAttribute, TRUE));
+        rotation[1] = (s16) round_float(sample_animation_value(&gCurrAnimAttribute, TRUE));
+        rotation[2] = (s16) round_float(sample_animation_value(&gCurrAnimAttribute, TRUE));
     }
     mtxf_rotate_xyz_and_translate(matrix, translation, rotation);
     mtxf_mul(gMatStack[gMatStackIndex + 1], matrix, gMatStack[gMatStackIndex]);
@@ -595,13 +1344,14 @@ static void geo_process_animated_part(struct GraphNodeAnimatedPart *node) {
  * Initialize the animation-related global variables for the currently drawn
  * object's animation.
  */
-void geo_set_animation_globals(struct GraphNodeObject_sub *node, s32 hasAnimation) {
+void geo_set_animation_globals(struct GraphNodeObject_sub *node, struct Object *ownerObj, s32 hasAnimation) {
     struct Animation *anim = node->curAnim;
+    s32 objectIndex =
+        (ownerObj != NULL && ownerObj >= gObjectPool && ownerObj < &gObjectPool[OBJECT_POOL_CAPACITY])
+            ? (s32) (ownerObj - gObjectPool)
+            : -1;
+    UNUSED s32 unusedHasAnimation = hasAnimation;
 
-    if (hasAnimation != 0) {
-        node->animFrame = geo_update_animation_frame(node, &node->animFrameAccelAssist);
-    }
-    node->animTimer = gAreaUpdateCounter;
     if (anim->flags & ANIM_FLAG_HOR_TRANS) {
         gCurAnimType = ANIM_TYPE_VERTICAL_TRANSLATION;
     } else if (anim->flags & ANIM_FLAG_VERT_TRANS) {
@@ -612,7 +1362,38 @@ void geo_set_animation_globals(struct GraphNodeObject_sub *node, s32 hasAnimatio
         gCurAnimType = ANIM_TYPE_TRANSLATION;
     }
 
-    gCurrAnimFrame = node->animFrame;
+    gCurDisableMarioAnimHorizontalRootTranslation =
+        (ownerObj == gMarioObject && should_disable_mario_anim_root_translation());
+
+    gCurrAnimFrameFixed = get_anim_frame_fixed(node);
+    gPrevAnimFrame = node->animFrame;
+    gPrevAnimFrameFixed = gCurrAnimFrameFixed;
+    gRenderAnimFrameFixed = gCurrAnimFrameFixed;
+    gCurrAnimFrame = GET_HIGH_S16_OF_32(gRenderAnimFrameFixed);
+    gCurAnimInterpolation = 0.0f;
+    gCurAnimCrossBlend = FALSE;
+    gPrevAnimAttribute = NULL;
+    gPrevAnimData = NULL;
+
+    if (should_interpolate_object_render_state(ownerObj) && objectIndex >= 0
+        && objectIndex < OBJECT_POOL_CAPACITY) {
+        gPrevAnimFrame = sPrevObjectAnimFrame[objectIndex];
+        gPrevAnimFrameFixed = sPrevObjectAnimFrameFixed[objectIndex];
+
+        if (sRenderObjectAnimId[objectIndex] == node->animID) {
+            gRenderAnimFrameFixed = interpolate_anim_frame_fixed(node, gPrevAnimFrameFixed,
+                                                                 gCurrAnimFrameFixed,
+                                                                 gRenderInterpolationFactor);
+            gCurrAnimFrame = GET_HIGH_S16_OF_32(gRenderAnimFrameFixed);
+            gCurAnimInterpolation = 1.0f;
+        } else if (sPrevObjectAnim[objectIndex] != NULL) {
+            gCurAnimInterpolation = 1.0f;
+            gCurAnimCrossBlend = TRUE;
+            gPrevAnimAttribute = segmented_to_virtual((void *) sPrevObjectAnim[objectIndex]->index);
+            gPrevAnimData = segmented_to_virtual((void *) sPrevObjectAnim[objectIndex]->values);
+        }
+    }
+
     gCurAnimEnabled = (anim->flags & ANIM_FLAG_5) == 0;
     gCurrAnimAttribute = segmented_to_virtual((void *) anim->index);
     gCurAnimData = segmented_to_virtual((void *) anim->values);
@@ -634,6 +1415,7 @@ static void geo_process_shadow(struct GraphNodeShadow *node) {
     Mat4 mtxf;
     Vec3f shadowPos;
     Vec3f animOffset;
+    Vec3s shadowAngle;
     f32 objScale;
     f32 shadowScale;
     f32 sinAng;
@@ -646,6 +1428,10 @@ static void geo_process_shadow(struct GraphNodeShadow *node) {
             get_pos_from_transform_mtx(shadowPos, gMatStack[gMatStackIndex],
                                        *gCurGraphNodeCamera->matrixPtr);
             shadowScale = node->shadowScale;
+        } else if (gCurGraphNodeObject == (struct GraphNodeObject *) gMarioObject
+                   && should_use_high_refresh_gameplay_path()) {
+            get_interpolated_mario_root_transform(shadowPos, shadowAngle);
+            shadowScale = node->shadowScale * gCurGraphNodeObject->scale[0];
         } else {
             vec3f_copy(shadowPos, gCurGraphNodeObject->pos);
             shadowScale = node->shadowScale * gCurGraphNodeObject->scale[0];
@@ -660,21 +1446,31 @@ static void geo_process_shadow(struct GraphNodeShadow *node) {
                     objScale = ((struct GraphNodeScale *) geo)->scale;
                 }
                 animOffset[0] =
-                    gCurAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)]
-                    * gCurAnimTranslationMultiplier * objScale;
+                    sample_animation_value(&gCurrAnimAttribute, FALSE) * gCurAnimTranslationMultiplier
+                    * objScale;
                 animOffset[1] = 0.0f;
                 gCurrAnimAttribute += 2;
                 animOffset[2] =
-                    gCurAnimData[retrieve_animation_index(gCurrAnimFrame, &gCurrAnimAttribute)]
-                    * gCurAnimTranslationMultiplier * objScale;
+                    sample_animation_value(&gCurrAnimAttribute, FALSE) * gCurAnimTranslationMultiplier
+                    * objScale;
                 gCurrAnimAttribute -= 6;
 
                 // simple matrix rotation so the shadow offset rotates along with the object
-                sinAng = sins(gCurGraphNodeObject->angle[1]);
-                cosAng = coss(gCurGraphNodeObject->angle[1]);
+                if (gCurGraphNodeObject == (struct GraphNodeObject *) gMarioObject
+                    && should_use_high_refresh_gameplay_path()) {
+                    sinAng = sins(shadowAngle[1]);
+                    cosAng = coss(shadowAngle[1]);
+                } else {
+                    sinAng = sins(gCurGraphNodeObject->angle[1]);
+                    cosAng = coss(gCurGraphNodeObject->angle[1]);
+                }
 
-                shadowPos[0] += animOffset[0] * cosAng + animOffset[2] * sinAng;
-                shadowPos[2] += -animOffset[0] * sinAng + animOffset[2] * cosAng;
+                if (!(gCurGraphNodeObject == (struct GraphNodeObject *) gMarioObject
+                      && (gCurDisableMarioAnimHorizontalRootTranslation
+                          || (gMarioState->action & ACT_FLAG_RIDING_SHELL)))) {
+                    shadowPos[0] += animOffset[0] * cosAng + animOffset[2] * sinAng;
+                    shadowPos[2] += -animOffset[0] * sinAng + animOffset[2] * cosAng;
+                }
             }
         }
 
@@ -794,25 +1590,119 @@ static int obj_is_in_view(struct GraphNodeObject *node, Mat4 matrix) {
  */
 static void geo_process_object(struct Object *node) {
     Mat4 mtxf;
+    Mat4 interpolatedMarioThrowMatrix;
+    Mat4 interpolatedObjectThrowMatrix;
     s32 hasAnimation = (node->header.gfx.node.flags & GRAPH_RENDER_HAS_ANIMATION) != 0;
+    s32 objectIndex = (s32) (node - gObjectPool);
+    s32 useRenderAnimClock = FALSE;
+    s32 useMarioRootSnapshots = FALSE;
+    Vec3f interpolatedPos;
+    Vec3f interpolatedScale;
+    Vec3s interpolatedAngle;
+    s16 yawDelta;
+    f32 renderT = gRenderInterpolationFactor;
 
     if (node->header.gfx.unk18 == gCurGraphNodeRoot->areaIndex) {
-        if (node->header.gfx.throwMatrix != NULL) {
-            mtxf_mul(gMatStack[gMatStackIndex + 1], *node->header.gfx.throwMatrix,
-                     gMatStack[gMatStackIndex]);
+        if (hasAnimation && node->header.gfx.unk38.curAnim != NULL
+            && should_use_forward_animation_prediction(&node->header.gfx.unk38,
+                                                       node->header.gfx.unk38.curAnim, objectIndex)) {
+            useRenderAnimClock = TRUE;
+        }
+
+        if (should_use_high_refresh_gameplay_path()) {
+            if (!should_interpolate_object_render_state(node)) {
+                vec3f_copy(interpolatedPos, node->header.gfx.pos);
+                vec3s_copy(interpolatedAngle, node->header.gfx.angle);
+            } else if (objectIndex >= 0 && objectIndex < OBJECT_POOL_CAPACITY) {
+                if (node == gMarioObject && sMarioRootSnapshotValid && should_use_mario_root_snapshots()) {
+                    vec3f_lerp(interpolatedPos, sPrevMarioRootPos, sCurrMarioRootPos, renderT);
+                    vec3s_lerp_angle(interpolatedAngle, sPrevMarioRootAngle, sCurrMarioRootAngle, renderT);
+                    useMarioRootSnapshots = TRUE;
+                } else if (should_disable_object_transform_interpolation(node)) {
+                    vec3f_copy(interpolatedPos, node->header.gfx.pos);
+                    vec3s_copy(interpolatedAngle, node->header.gfx.angle);
+                } else {
+                    yawDelta = (s16) (node->header.gfx.angle[1] - sPrevObjectAngle[objectIndex][1]);
+
+                    if (!should_force_object_interpolation(node)
+                        && (vec3f_dist_sq(sPrevObjectPos[objectIndex], node->header.gfx.pos) > 2500.0f
+                            || abs(yawDelta) > 0x2000)) {
+                        vec3f_copy(interpolatedPos, node->header.gfx.pos);
+                        vec3s_copy(interpolatedAngle, node->header.gfx.angle);
+                    } else {
+                        vec3f_lerp(interpolatedPos, sPrevObjectPos[objectIndex], node->header.gfx.pos, renderT);
+                        vec3s_lerp_angle(interpolatedAngle, sPrevObjectAngle[objectIndex],
+                                         node->header.gfx.angle, renderT);
+                    }
+                }
+            } else {
+                vec3f_copy(interpolatedPos, node->header.gfx.pos);
+                vec3s_copy(interpolatedAngle, node->header.gfx.angle);
+            }
+        } else if (objectIndex >= 0 && objectIndex < OBJECT_POOL_CAPACITY) {
+            yawDelta = (s16) (node->header.gfx.angle[1] - sPrevObjectAngle[objectIndex][1]);
+            if (useRenderAnimClock
+                || vec3f_dist_sq(sPrevObjectPos[objectIndex], node->header.gfx.pos) > 2500.0f
+                || abs(yawDelta) > 0x2000) {
+                vec3f_copy(interpolatedPos, node->header.gfx.pos);
+                vec3s_copy(interpolatedAngle, node->header.gfx.angle);
+            } else {
+                vec3f_lerp(interpolatedPos, sPrevObjectPos[objectIndex], node->header.gfx.pos, renderT);
+                vec3s_lerp_angle(interpolatedAngle, sPrevObjectAngle[objectIndex], node->header.gfx.angle,
+                                 renderT);
+            }
+        } else {
+            vec3f_copy(interpolatedPos, node->header.gfx.pos);
+            vec3s_copy(interpolatedAngle, node->header.gfx.angle);
+        }
+
+        if (should_interpolate_object_render_state(node)
+            && !should_disable_object_transform_interpolation(node)
+            && objectIndex >= 0 && objectIndex < OBJECT_POOL_CAPACITY) {
+            vec3f_lerp(interpolatedScale, sPrevObjectScale[objectIndex], node->header.gfx.scale, renderT);
+        } else {
+            vec3f_copy(interpolatedScale, node->header.gfx.scale);
+        }
+
+        if (node == gMarioObject && should_use_high_refresh_gameplay_path()) {
+            interpolatedPos[1] += get_interpolated_mario_root_y_offset();
+        }
+
+        if (node->header.gfx.throwMatrix != NULL
+            && !(node == gMarioObject && !should_use_mario_throw_matrix_for_render())) {
+            if (objectIndex >= 0 && objectIndex < OBJECT_POOL_CAPACITY) {
+                mtxf_copy(sCurrObjectThrowMatrix[objectIndex], *node->header.gfx.throwMatrix);
+                sCurrObjectThrowMatrixValid[objectIndex] = TRUE;
+            }
+            if (useMarioRootSnapshots && sPrevMarioThrowMatrixValid && sCurrMarioThrowMatrixValid) {
+                mat4_lerp(interpolatedMarioThrowMatrix, sPrevMarioThrowMatrix, sCurrMarioThrowMatrix,
+                          renderT);
+                mtxf_mul(gMatStack[gMatStackIndex + 1], interpolatedMarioThrowMatrix,
+                         gMatStack[gMatStackIndex]);
+            } else if (should_interpolate_object_render_state(node)
+                       && objectIndex >= 0 && objectIndex < OBJECT_POOL_CAPACITY
+                       && sPrevObjectThrowMatrixValid[objectIndex]) {
+                mat4_lerp(interpolatedObjectThrowMatrix, sPrevObjectThrowMatrix[objectIndex],
+                          *node->header.gfx.throwMatrix, renderT);
+                mtxf_mul(gMatStack[gMatStackIndex + 1], interpolatedObjectThrowMatrix,
+                         gMatStack[gMatStackIndex]);
+            } else {
+                mtxf_mul(gMatStack[gMatStackIndex + 1], *node->header.gfx.throwMatrix,
+                         gMatStack[gMatStackIndex]);
+            }
         } else if (node->header.gfx.node.flags & GRAPH_RENDER_CYLBOARD) {
             mtxf_cylboard(gMatStack[gMatStackIndex + 1], gMatStack[gMatStackIndex],
-                           node->header.gfx.pos, gCurGraphNodeCamera->roll);
+                          interpolatedPos, gCurGraphNodeCamera->roll);
         } else if (node->header.gfx.node.flags & GRAPH_RENDER_BILLBOARD) {
             mtxf_billboard(gMatStack[gMatStackIndex + 1], gMatStack[gMatStackIndex],
-                           node->header.gfx.pos, gCurGraphNodeCamera->roll);
+                           interpolatedPos, gCurGraphNodeCamera->roll);
         } else {
-            mtxf_rotate_zxy_and_translate(mtxf, node->header.gfx.pos, node->header.gfx.angle);
+            mtxf_rotate_zxy_and_translate(mtxf, interpolatedPos, interpolatedAngle);
             mtxf_mul(gMatStack[gMatStackIndex + 1], mtxf, gMatStack[gMatStackIndex]);
         }
 
         mtxf_scale_vec3f(gMatStack[gMatStackIndex + 1], gMatStack[gMatStackIndex + 1],
-                         node->header.gfx.scale);
+                         interpolatedScale);
         node->header.gfx.throwMatrix = &gMatStack[++gMatStackIndex];
         node->header.gfx.cameraToObject[0] = gMatStack[gMatStackIndex][3][0];
         node->header.gfx.cameraToObject[1] = gMatStack[gMatStackIndex][3][1];
@@ -820,7 +1710,7 @@ static void geo_process_object(struct Object *node) {
 
         // FIXME: correct types
         if (node->header.gfx.unk38.curAnim != NULL) {
-            geo_set_animation_globals(&node->header.gfx.unk38, hasAnimation);
+            geo_set_animation_globals(&node->header.gfx.unk38, node, hasAnimation);
         }
         if (obj_is_in_view(&node->header.gfx, gMatStack[gMatStackIndex])) {
             Mtx *mtx = alloc_display_list(sizeof(*mtx));
@@ -901,13 +1791,20 @@ void geo_process_held_object(struct GraphNodeHeldObject *node) {
         gGeoTempState.type = gCurAnimType;
         gGeoTempState.enabled = gCurAnimEnabled;
         gGeoTempState.frame = gCurrAnimFrame;
+        gGeoTempState.prevFrame = gPrevAnimFrame;
+        gGeoTempState.frameFixed = gCurrAnimFrameFixed;
+        gGeoTempState.prevFrameFixed = gPrevAnimFrameFixed;
+        gGeoTempState.interpolation = gCurAnimInterpolation;
         gGeoTempState.translationMultiplier = gCurAnimTranslationMultiplier;
         gGeoTempState.attribute = gCurrAnimAttribute;
         gGeoTempState.data = gCurAnimData;
+        gGeoTempState.crossBlend = gCurAnimCrossBlend;
+        gGeoTempState.prevAttribute = gPrevAnimAttribute;
+        gGeoTempState.prevData = gPrevAnimData;
         gCurAnimType = 0;
         gCurGraphNodeHeldObject = (void *) node;
         if (node->objNode->header.gfx.unk38.curAnim != NULL) {
-            geo_set_animation_globals(&node->objNode->header.gfx.unk38, hasAnimation);
+            geo_set_animation_globals(&node->objNode->header.gfx.unk38, node->objNode, hasAnimation);
         }
 
         geo_process_node_and_siblings(node->objNode->header.gfx.sharedChild);
@@ -915,9 +1812,16 @@ void geo_process_held_object(struct GraphNodeHeldObject *node) {
         gCurAnimType = gGeoTempState.type;
         gCurAnimEnabled = gGeoTempState.enabled;
         gCurrAnimFrame = gGeoTempState.frame;
+        gPrevAnimFrame = gGeoTempState.prevFrame;
+        gCurrAnimFrameFixed = gGeoTempState.frameFixed;
+        gPrevAnimFrameFixed = gGeoTempState.prevFrameFixed;
+        gCurAnimInterpolation = gGeoTempState.interpolation;
         gCurAnimTranslationMultiplier = gGeoTempState.translationMultiplier;
         gCurrAnimAttribute = gGeoTempState.attribute;
         gCurAnimData = gGeoTempState.data;
+        gCurAnimCrossBlend = gGeoTempState.crossBlend;
+        gPrevAnimAttribute = gGeoTempState.prevAttribute;
+        gPrevAnimData = gGeoTempState.prevData;
         gMatStackIndex--;
     }
 

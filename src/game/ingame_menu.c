@@ -118,6 +118,77 @@ s8 gLastDialogResponse = 0;
 u8 gMenuHoldKeyIndex = 0;
 u8 gMenuHoldKeyTimer = 0;
 s32 gDialogResponse = 0;
+static u16 sLastDialogInputCounter = 0xFFFF;
+static u16 sLastDialogStateAdvanceCounter = 0xFFFF;
+static u16 sLastDialogScrollAdvanceCounter = 0xFFFF;
+static u16 sCachedDialogButtonPressed = 0;
+static s16 sCachedDialogRawStickX = 0;
+static s16 sCachedDialogRawStickY = 0;
+
+static void update_dialog_input_cache(void) {
+    if (sLastDialogInputCounter != gAreaUpdateCounter) {
+        sLastDialogInputCounter = gAreaUpdateCounter;
+        sCachedDialogButtonPressed = gPlayer3Controller->buttonPressed;
+        sCachedDialogRawStickX = gPlayer3Controller->rawStickX;
+        sCachedDialogRawStickY = gPlayer3Controller->rawStickY;
+    }
+}
+
+static s32 should_advance_dialog_state(void) {
+    update_dialog_input_cache();
+    if (sLastDialogStateAdvanceCounter == gAreaUpdateCounter) {
+        return FALSE;
+    }
+
+    sLastDialogStateAdvanceCounter = gAreaUpdateCounter;
+    return TRUE;
+}
+
+static s32 should_advance_dialog_scroll(void) {
+    update_dialog_input_cache();
+    if (sLastDialogScrollAdvanceCounter == gAreaUpdateCounter) {
+        return FALSE;
+    }
+
+    sLastDialogScrollAdvanceCounter = gAreaUpdateCounter;
+    return TRUE;
+}
+
+static u16 get_menu_button_pressed(void) {
+    if (gDialogID != -1) {
+        update_dialog_input_cache();
+        return sCachedDialogButtonPressed;
+    }
+    return gPlayer3Controller->buttonPressed;
+}
+
+static u16 consume_menu_button_pressed(void) {
+    if (gDialogID != -1) {
+        update_dialog_input_cache();
+        return sCachedDialogButtonPressed;
+    }
+    return gPlayer3Controller->buttonPressed;
+}
+
+static s16 get_menu_raw_stick_x(void) {
+    if (gDialogID != -1) {
+        update_dialog_input_cache();
+        return sCachedDialogRawStickX;
+    }
+    return gPlayer3Controller->rawStickX;
+}
+
+static s16 get_menu_raw_stick_y(void) {
+    if (gDialogID != -1) {
+        update_dialog_input_cache();
+        return sCachedDialogRawStickY;
+    }
+    return gPlayer3Controller->rawStickY;
+}
+
+static s32 should_advance_menu_state(void) {
+    return TRUE;
+}
 
 #if !defined(EXTERNAL_DATA) && (defined(VERSION_JP) || defined(VERSION_SH) || defined(VERSION_EU))
 #ifdef VERSION_EU
@@ -732,20 +803,24 @@ void print_credits_string(s16 x, s16 y, const u8 *str) {
 void handle_menu_scrolling(s8 scrollDirection, s8 *currentIndex, s8 minIndex, s8 maxIndex) {
     u8 index = 0;
 
+    if (gDialogID != -1 && !should_advance_dialog_scroll()) {
+        return;
+    }
+
     if (scrollDirection == MENU_SCROLL_VERTICAL) {
-        if (gPlayer3Controller->rawStickY > 60) {
+        if (get_menu_raw_stick_y() > 60) {
             index++;
         }
 
-        if (gPlayer3Controller->rawStickY < -60) {
+        if (get_menu_raw_stick_y() < -60) {
             index += 2;
         }
     } else if (scrollDirection == MENU_SCROLL_HORIZONTAL) {
-        if (gPlayer3Controller->rawStickX > 60) {
+        if (get_menu_raw_stick_x() > 60) {
             index += 2;
         }
 
-        if (gPlayer3Controller->rawStickX < -60) {
+        if (get_menu_raw_stick_x() < -60) {
             index++;
         }
     }
@@ -1730,22 +1805,24 @@ void render_dialog_entries(void) {
 
     switch (gDialogBoxState) {
         case DIALOG_STATE_OPENING:
-            if (gDialogBoxOpenTimer == DEFAULT_DIALOG_BOX_ANGLE) {
-                play_dialog_sound(gDialogID);
-                play_sound(SOUND_MENU_MESSAGE_APPEAR, gDefaultSoundArgs);
-            }
+            if (should_advance_dialog_state()) {
+                if (gDialogBoxOpenTimer == DEFAULT_DIALOG_BOX_ANGLE) {
+                    play_dialog_sound(gDialogID);
+                    play_sound(SOUND_MENU_MESSAGE_APPEAR, gDefaultSoundArgs);
+                }
 
-            if (gDialogBoxType == DIALOG_TYPE_ROTATE) {
-                gDialogBoxOpenTimer -= 7.5;
-                gDialogBoxScale -= 1.5;
-            } else {
-                gDialogBoxOpenTimer -= 10.0;
-                gDialogBoxScale -= 2.0;
-            }
+                if (gDialogBoxType == DIALOG_TYPE_ROTATE) {
+                    gDialogBoxOpenTimer -= 7.5;
+                    gDialogBoxScale -= 1.5;
+                } else {
+                    gDialogBoxOpenTimer -= 10.0;
+                    gDialogBoxScale -= 2.0;
+                }
 
-            if (gDialogBoxOpenTimer == 0.0f) {
-                gDialogBoxState = DIALOG_STATE_VERTICAL;
-                gDialogLineNum = 1;
+                if (gDialogBoxOpenTimer == 0.0f) {
+                    gDialogBoxState = DIALOG_STATE_VERTICAL;
+                    gDialogLineNum = 1;
+                }
             }
 #if !defined(VERSION_JP) && !defined(VERSION_SH)
             lowerBound = 1;
@@ -1754,14 +1831,16 @@ void render_dialog_entries(void) {
         case DIALOG_STATE_VERTICAL:
             gDialogBoxOpenTimer = 0.0f;
 
-            if ((gPlayer3Controller->buttonPressed & A_BUTTON)
-                || (gPlayer3Controller->buttonPressed & B_BUTTON)) {
-                if (gLastDialogPageStrPos == -1) {
-                    handle_special_dialog_text(gDialogID);
-                    gDialogBoxState = DIALOG_STATE_CLOSING;
-                } else {
-                    gDialogBoxState = DIALOG_STATE_HORIZONTAL;
-                    play_sound(SOUND_MENU_MESSAGE_NEXT_PAGE, gDefaultSoundArgs);
+            if (should_advance_dialog_state()) {
+                u16 pressed = consume_menu_button_pressed();
+                if ((pressed & A_BUTTON) || (pressed & B_BUTTON)) {
+                    if (gLastDialogPageStrPos == -1) {
+                        handle_special_dialog_text(gDialogID);
+                        gDialogBoxState = DIALOG_STATE_CLOSING;
+                    } else {
+                        gDialogBoxState = DIALOG_STATE_HORIZONTAL;
+                        play_sound(SOUND_MENU_MESSAGE_NEXT_PAGE, gDefaultSoundArgs);
+                    }
                 }
             }
 #if !defined(VERSION_JP) && !defined(VERSION_SH)
@@ -1769,39 +1848,46 @@ void render_dialog_entries(void) {
 #endif
             break;
         case DIALOG_STATE_HORIZONTAL:
-            gDialogScrollOffsetY += dialog->linesPerBox * 2;
+            if (should_advance_dialog_state()) {
+                gDialogScrollOffsetY += dialog->linesPerBox * 2;
 
-            if (gDialogScrollOffsetY >= dialog->linesPerBox * DIAG_VAL1) {
-                gDialogTextPos = gLastDialogPageStrPos;
-                gDialogBoxState = DIALOG_STATE_VERTICAL;
-                gDialogScrollOffsetY = 0;
+                if (gDialogScrollOffsetY >= dialog->linesPerBox * DIAG_VAL1) {
+                    gDialogTextPos = gLastDialogPageStrPos;
+                    gDialogBoxState = DIALOG_STATE_VERTICAL;
+                    gDialogScrollOffsetY = 0;
+                }
             }
 #if !defined(VERSION_JP) && !defined(VERSION_SH)
             lowerBound = (gDialogScrollOffsetY / 16) + 1;
 #endif
             break;
         case DIALOG_STATE_CLOSING:
-            if (gDialogBoxOpenTimer == 20.0f) {
-                level_set_transition(0, 0);
-                play_sound(SOUND_MENU_MESSAGE_DISAPPEAR, gDefaultSoundArgs);
+            if (should_advance_dialog_state()) {
+                if (gDialogBoxOpenTimer == 20.0f) {
+                    level_set_transition(0, 0);
+                    play_sound(SOUND_MENU_MESSAGE_DISAPPEAR, gDefaultSoundArgs);
 
-                if (gDialogBoxType == DIALOG_TYPE_ZOOM) {
-                    trigger_cutscene_dialog(2);
+                    if (gDialogBoxType == DIALOG_TYPE_ZOOM) {
+                        trigger_cutscene_dialog(2);
+                    }
+
+                    gDialogResponse = gDialogLineNum;
                 }
 
-                gDialogResponse = gDialogLineNum;
-            }
+                gDialogBoxOpenTimer = gDialogBoxOpenTimer + 10.0f;
+                gDialogBoxScale = gDialogBoxScale + 2.0f;
 
-            gDialogBoxOpenTimer = gDialogBoxOpenTimer + 10.0f;
-            gDialogBoxScale = gDialogBoxScale + 2.0f;
-
-            if (gDialogBoxOpenTimer == DEFAULT_DIALOG_BOX_ANGLE) {
-                gDialogBoxState = DIALOG_STATE_OPENING;
-                gDialogID = -1;
-                gDialogTextPos = 0;
-                gLastDialogResponse = 0;
-                gLastDialogPageStrPos = 0;
-                gDialogResponse = 0;
+                if (gDialogBoxOpenTimer == DEFAULT_DIALOG_BOX_ANGLE) {
+                    gDialogBoxState = DIALOG_STATE_OPENING;
+                    gDialogID = -1;
+                    gDialogTextPos = 0;
+                    gLastDialogResponse = 0;
+                    gLastDialogPageStrPos = 0;
+                    gDialogResponse = 0;
+                    sLastDialogInputCounter = 0xFFFF;
+                    sLastDialogStateAdvanceCounter = 0xFFFF;
+                    sLastDialogScrollAdvanceCounter = 0xFFFF;
+                }
             }
 #if !defined(VERSION_JP) && !defined(VERSION_SH)
             lowerBound = 1;
@@ -3041,7 +3127,7 @@ s16 render_course_complete_screen(void) {
 #ifdef VERSION_EU
                  || gPlayer3Controller->buttonPressed & Z_TRIG
 #endif
-                )) {
+                 )) {
                 level_set_transition(0, 0);
                 play_sound(SOUND_MENU_STAR_SOUND, gDefaultSoundArgs);
                 gDialogBoxState = DIALOG_STATE_OPENING;
@@ -3097,7 +3183,9 @@ s16 render_menus_and_dialogs() {
         }
 
         render_dialog_entries();
-        gDialogColorFadeTimer = (s16) gDialogColorFadeTimer + 0x1000;
+        if (should_advance_dialog_state()) {
+            gDialogColorFadeTimer = (s16) gDialogColorFadeTimer + 0x1000;
+        }
     }
     return mode;
 }

@@ -4,6 +4,7 @@
 #include "moving_texture.h"
 #include "area.h"
 #include "camera.h"
+#include "game_init.h"
 #include "rendering_graph_node.h"
 #include "engine/math_util.h"
 #include "memory.h"
@@ -106,6 +107,14 @@ struct MovtexObject {
 /// Counters to make textures move iff the game is not paused.
 s16 gMovtexCounter = 1;
 s16 gMovtexCounterPrev = 0;
+
+static f32 get_movtex_interpolation(void) {
+    return gRenderInterpolationFactor;
+}
+
+static s16 get_interpolated_movtex_value(s16 currentValue, s16 deltaPerStep) {
+    return currentValue - (s16) ((1.0f - get_movtex_interpolation()) * deltaPerStep);
+}
 
 // Vertex colors for rectangles. Used to give mist a tint
 #define MOVTEX_VTX_COLOR_DEFAULT 0 // no tint (white vertex colors)
@@ -306,7 +315,6 @@ Gfx *geo_wdw_set_initial_water_level(s32 callContext, UNUSED struct GraphNode *n
     UNUSED u8 unused[] = { 1, 0, 4, 0, 7, 0, 10, 0 };
     s16 wdwWaterHeight;
 
-    // Why was this global variable needed when they could just check for GEO_CONTEXT_AREA_LOAD?
     if (callContext != GEO_CONTEXT_RENDER) {
         gWdwWaterLevelSet = 0;
     } else if (callContext == GEO_CONTEXT_RENDER && gEnvironmentRegions != NULL
@@ -429,7 +437,7 @@ Gfx *movtex_gen_from_quad(s16 y, struct MovtexQuad *quad) {
     if (gMovtexCounter != gMovtexCounterPrev) {
         quad->rot += rotspeed;
     }
-    rot = quad->rot;
+    rot = get_interpolated_movtex_value(quad->rot, rotspeed);
     if (rotDir == ROTATE_CLOCKWISE) {
         movtex_make_quad_vertex(verts, 0, x1, y, z1, rot, 0, scale, alpha);
         movtex_make_quad_vertex(verts, 1, x2, y, z2, rot, 16384, scale, alpha);
@@ -720,13 +728,16 @@ void movtex_write_vertex_first(Vtx *vtx, s16 *movtexVerts, struct MovtexObject *
     s8 b2;
     s16 s;
     s16 t;
+    s16 baseOffset;
 
     switch (attrLayout) {
         case MOVTEX_LAYOUT_NOCOLOR:
             r1 = c->r;
             g1 = c->g;
             b1 = c->b;
-            s = movtexVerts[MOVTEX_ATTR_NOCOLOR_S];
+            baseOffset = get_interpolated_movtex_value(movtexVerts[MOVTEX_ATTR_NOCOLOR_S],
+                                                       movtexVerts[MOVTEX_ATTR_SPEED]);
+            s = baseOffset;
             t = movtexVerts[MOVTEX_ATTR_NOCOLOR_T];
             make_vertex(vtx, 0, x, y, z, s, t, r1, g1, b1, alpha);
             break;
@@ -734,7 +745,10 @@ void movtex_write_vertex_first(Vtx *vtx, s16 *movtexVerts, struct MovtexObject *
             r2 = movtexVerts[MOVTEX_ATTR_COLORED_R];
             g2 = movtexVerts[MOVTEX_ATTR_COLORED_G];
             b2 = movtexVerts[MOVTEX_ATTR_COLORED_B];
-            s = movtexVerts[MOVTEX_ATTR_COLORED_S];
+            baseOffset =
+                get_interpolated_movtex_value(movtexVerts[MOVTEX_ATTR_COLORED_S],
+                                              movtexVerts[MOVTEX_ATTR_SPEED]);
+            s = baseOffset;
             t = movtexVerts[MOVTEX_ATTR_COLORED_T];
             make_vertex(vtx, 0, x, y, z, s, t, r2, g2, b2, alpha);
             break;

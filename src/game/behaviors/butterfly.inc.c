@@ -5,6 +5,8 @@ void bhv_butterfly_init(void) {
 
     o->oButterflyYPhase = random_float() * 100.0f;
     o->header.gfx.unk38.animFrame = random_float() * 7.0f;
+    obj_sync_anim_frame_assist(o);
+    obj_sync_anim_frame_assist(o);
     o->oHomeX = o->oPosX;
     o->oHomeY = o->oPosY;
     o->oHomeZ = o->oPosZ;

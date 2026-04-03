@@ -383,7 +383,10 @@ void update_hang_stationary(struct MarioState *m) {
 }
 
 s32 act_start_hanging(struct MarioState *m) {
-    if (m->actionTimer++ == 0) {
+    u16 prevActionTimer = m->actionTimer;
+
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
+    if (prevActionTimer == 0) {
         queue_rumble_data(5, 80);
     }
 
@@ -518,7 +521,7 @@ void update_ledge_climb_camera(struct MarioState *m) {
     m->statusForCamera->pos[0] = m->pos[0] + sp4 * sins(m->faceAngle[1]);
     m->statusForCamera->pos[2] = m->pos[2] + sp4 * coss(m->faceAngle[1]);
     m->statusForCamera->pos[1] = m->pos[1];
-    m->actionTimer++;
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
     m->flags |= MARIO_UNKNOWN_25;
 }
 
@@ -540,7 +543,7 @@ s32 act_ledge_grab(struct MarioState *m) {
     s32 hasSpaceForMario = (m->ceilHeight - m->floorHeight >= 160.0f);
 
     if (m->actionTimer < 10) {
-        m->actionTimer++;
+        m->actionTimer = mario_increment_timer_u16(m->actionTimer, 10);
     }
 
     if (m->floor->normal.y < 0.9063078f) {
@@ -811,7 +814,7 @@ s32 act_tornado_twirling(struct MarioState *m) {
         }
     }
 
-    m->actionTimer++;
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
 
     set_mario_animation(m, (m->actionArg == 0) ? MARIO_ANIM_START_TWIRL : MARIO_ANIM_TWIRL);
 

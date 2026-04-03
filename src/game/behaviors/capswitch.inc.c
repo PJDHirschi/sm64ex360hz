@@ -25,9 +25,10 @@ void cap_switch_act_1(void) {
 
 void cap_switch_act_2(void) {
     s32 sp1C;
-    if (o->oTimer < 5) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
+    if (nextTimer < 5) {
         cur_obj_scale_over_time(2, 4, 0.5f, 0.1f);
-        if (o->oTimer == 4) {
+        if (obj_timer_value_crossed_u32(o->oTimer, nextTimer, 4)) {
             cur_obj_shake_screen(SHAKE_POS_SMALL);
             spawn_mist_particles();
             spawn_triangle_break_particles(60, 139, 0.3f, o->oBehParams2ndByte);

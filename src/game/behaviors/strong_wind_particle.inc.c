@@ -16,6 +16,7 @@ void bhv_strong_wind_particle_loop(void) {
     struct Object *penguinObj;
     f32 distanceFromPenguin;
     f32 penguinXDist, penguinZDist;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     
     obj_set_hitbox(o, &sStrongWindParticleHitbox);
     
@@ -31,7 +32,7 @@ void bhv_strong_wind_particle_loop(void) {
     }
     
     cur_obj_move_using_fvel_and_gravity();
-    if (o->oTimer > 15) // Deactivate after 15 frames
+    if (nextTimer > 15) // Deactivate after 15 frames
         obj_mark_for_deletion(o);
     
     // If collided with the SL walking penguin, deactivate.

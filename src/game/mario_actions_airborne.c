@@ -145,6 +145,7 @@ s32 check_fall_damage_or_get_stuck(struct MarioState *m, u32 hardFallAction) {
 s32 check_horizontal_wind(struct MarioState *m) {
     struct Surface *floor;
     f32 speed;
+    f32 deltaFrames = mario_get_delta_frames();
     s16 pushAngle;
 
     floor = m->floor;
@@ -152,8 +153,8 @@ s32 check_horizontal_wind(struct MarioState *m) {
     if (floor->type == SURFACE_HORIZONTAL_WIND) {
         pushAngle = floor->force << 8;
 
-        m->slideVelX += 1.2f * sins(pushAngle);
-        m->slideVelZ += 1.2f * coss(pushAngle);
+        m->slideVelX += 1.2f * deltaFrames * sins(pushAngle);
+        m->slideVelZ += 1.2f * deltaFrames * coss(pushAngle);
 
         speed = sqrtf(m->slideVelX * m->slideVelX + m->slideVelZ * m->slideVelZ);
 
@@ -181,27 +182,28 @@ s32 check_horizontal_wind(struct MarioState *m) {
 
 void update_air_with_turn(struct MarioState *m) {
     f32 dragThreshold;
+    f32 deltaFrames = mario_get_delta_frames();
     s16 intendedDYaw;
     f32 intendedMag;
 
     if (!check_horizontal_wind(m)) {
         dragThreshold = m->action == ACT_LONG_JUMP ? 48.0f : 32.0f;
-        m->forwardVel = approach_f32(m->forwardVel, 0.0f, 0.35f, 0.35f);
+        m->forwardVel = approach_f32(m->forwardVel, 0.0f, 0.35f * deltaFrames, 0.35f * deltaFrames);
 
         if (m->input & INPUT_NONZERO_ANALOG) {
             intendedDYaw = m->intendedYaw - m->faceAngle[1];
             intendedMag = m->intendedMag / 32.0f;
 
-            m->forwardVel += 1.5f * coss(intendedDYaw) * intendedMag;
-            m->faceAngle[1] += 512.0f * sins(intendedDYaw) * intendedMag;
+            m->forwardVel += 1.5f * deltaFrames * coss(intendedDYaw) * intendedMag;
+            m->faceAngle[1] += 512.0f * deltaFrames * sins(intendedDYaw) * intendedMag;
         }
 
         //! Uncapped air speed. Net positive when moving forward.
         if (m->forwardVel > dragThreshold) {
-            m->forwardVel -= 1.0f;
+            m->forwardVel -= 1.0f * deltaFrames;
         }
         if (m->forwardVel < -16.0f) {
-            m->forwardVel += 2.0f;
+            m->forwardVel += 2.0f * deltaFrames;
         }
 
         m->vel[0] = m->slideVelX = m->forwardVel * sins(m->faceAngle[1]);
@@ -212,27 +214,30 @@ void update_air_with_turn(struct MarioState *m) {
 void update_air_without_turn(struct MarioState *m) {
     f32 sidewaysSpeed = 0.0f;
     f32 dragThreshold;
+    f32 deltaFrames = mario_get_delta_frames();
     s16 intendedDYaw;
     f32 intendedMag;
 
     if (!check_horizontal_wind(m)) {
         dragThreshold = m->action == ACT_LONG_JUMP ? 48.0f : 32.0f;
-        m->forwardVel = approach_f32(m->forwardVel, 0.0f, 0.35f, 0.35f);
+        // Preserve the original 0.35f-per-update decay at the canonical 30 Hz sim rate.
+        m->forwardVel = approach_f32(m->forwardVel, 0.0f, 0.35f * deltaFrames,
+                                     0.35f * deltaFrames);
 
         if (m->input & INPUT_NONZERO_ANALOG) {
             intendedDYaw = m->intendedYaw - m->faceAngle[1];
             intendedMag = m->intendedMag / 32.0f;
 
-            m->forwardVel += intendedMag * coss(intendedDYaw) * 1.5f;
-            sidewaysSpeed = intendedMag * sins(intendedDYaw) * 10.0f;
+            m->forwardVel += intendedMag * coss(intendedDYaw) * 1.5f * deltaFrames;
+            sidewaysSpeed = intendedMag * sins(intendedDYaw) * 10.0f * deltaFrames;
         }
 
         //! Uncapped air speed. Net positive when moving forward.
         if (m->forwardVel > dragThreshold) {
-            m->forwardVel -= 1.0f;
+            m->forwardVel -= deltaFrames;
         }
         if (m->forwardVel < -16.0f) {
-            m->forwardVel += 2.0f;
+            m->forwardVel += 2.0f * deltaFrames;
         }
 
         m->slideVelX = m->forwardVel * sins(m->faceAngle[1]);
@@ -272,7 +277,7 @@ void update_lava_boost_or_twirling(struct MarioState *m) {
 }
 
 void update_flying_yaw(struct MarioState *m) {
-    s16 targetYawVel = -(s16)(m->controller->stickX * (m->forwardVel / 4.0f));
+    s16 targetYawVel = -(s16) (m->controller->stickX * (m->forwardVel / 4.0f));
 
     if (targetYawVel > 0) {
         if (m->angleVel[1] < 0) {
@@ -301,7 +306,7 @@ void update_flying_yaw(struct MarioState *m) {
 }
 
 void update_flying_pitch(struct MarioState *m) {
-    s16 targetPitchVel = -(s16)(m->controller->stickY * (m->forwardVel / 5.0f));
+    s16 targetPitchVel = -(s16) (m->controller->stickY * (m->forwardVel / 5.0f));
 
     if (targetPitchVel > 0) {
         if (m->angleVel[0] < 0) {
@@ -340,9 +345,9 @@ void update_flying(struct MarioState *m) {
     }
 
     if (m->forwardVel > 16.0f) {
-        m->faceAngle[0] += (m->forwardVel - 32.0f) * 6.0f;
+        m->faceAngle[0] += (m->forwardVel - 32.0f) * 6.0f * gDeltaTime * FRAMES_PER_SECOND;
     } else if (m->forwardVel > 4.0f) {
-        m->faceAngle[0] += (m->forwardVel - 32.0f) * 10.0f;
+        m->faceAngle[0] += (m->forwardVel - 32.0f) * 10.0f * gDeltaTime * FRAMES_PER_SECOND;
     } else {
         m->faceAngle[0] -= 0x400;
     }
@@ -453,9 +458,7 @@ s32 act_jump(struct MarioState *m) {
 }
 
 s32 act_double_jump(struct MarioState *m) {
-    s32 animation = (m->vel[1] >= 0.0f)
-        ? MARIO_ANIM_DOUBLE_JUMP_RISE
-        : MARIO_ANIM_DOUBLE_JUMP_FALL;
+    s32 animation = (m->vel[1] >= 0.0f) ? MARIO_ANIM_DOUBLE_JUMP_RISE : MARIO_ANIM_DOUBLE_JUMP_FALL;
 
     if (check_kick_or_dive_in_air(m)) {
         return TRUE;
@@ -663,7 +666,7 @@ s32 act_riding_shell_air(struct MarioState *m) {
             break;
     }
 
-    m->marioObj->header.gfx.pos[1] += 42.0f;
+    m->marioBodyState->gfxPosOffsetY = 42;
     return FALSE;
 }
 
@@ -903,6 +906,7 @@ s32 act_steep_jump(struct MarioState *m) {
 s32 act_ground_pound(struct MarioState *m) {
     u32 stepResult;
     f32 yOffset;
+    u16 nextActionTimer;
 
     play_sound_if_no_flag(m, SOUND_ACTION_THROW, MARIO_ACTION_SOUND_PLAYED);
 
@@ -925,8 +929,9 @@ s32 act_ground_pound(struct MarioState *m) {
             play_sound(SOUND_ACTION_SPIN, m->marioObj->header.gfx.cameraToObject);
         }
 
-        m->actionTimer++;
-        if (m->actionTimer >= m->marioObj->header.gfx.unk38.curAnim->unk08 + 4) {
+        nextActionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
+        m->actionTimer = nextActionTimer;
+        if (nextActionTimer >= m->marioObj->header.gfx.unk38.curAnim->unk08 + 4) {
             play_sound(SOUND_MARIO_GROUND_POUND_WAH, m->marioObj->header.gfx.cameraToObject);
             m->actionState = 1;
         }
@@ -985,7 +990,7 @@ s32 act_burning_jump(struct MarioState *m) {
     if (m->health < 0x100) {
         m->health = 0xFF;
     }
-    
+
     reset_rumble_timers();
     return FALSE;
 }
@@ -1317,7 +1322,7 @@ s32 act_air_hit_wall(struct MarioState *m) {
 #ifdef AVOID_UB
     return
 #endif
-    set_mario_animation(m, MARIO_ANIM_START_WALLKICK);
+        set_mario_animation(m, MARIO_ANIM_START_WALLKICK);
 
     //! Missing return statement. The returned value is the result of the call
     // to set_mario_animation. In practice, this value is nonzero.
@@ -1446,11 +1451,15 @@ s32 act_butt_slide_air(struct MarioState *m) {
 }
 
 s32 act_hold_butt_slide_air(struct MarioState *m) {
+    u16 nextActionTimer;
+
     if (m->marioObj->oInteractStatus & INT_STATUS_MARIO_DROP_OBJECT) {
         return drop_and_set_mario_action(m, ACT_HOLD_FREEFALL, 1);
     }
 
-    if (++m->actionTimer > 30 && m->pos[1] - m->floorHeight > 500.0f) {
+    nextActionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
+    m->actionTimer = nextActionTimer;
+    if (nextActionTimer > 30 && m->pos[1] - m->floorHeight > 500.0f) {
         return set_mario_action(m, ACT_HOLD_FREEFALL, 1);
     }
 
@@ -1494,7 +1503,10 @@ s32 act_lava_boost(struct MarioState *m) {
     play_sound_if_no_flag(m, SOUND_MARIO_ON_FIRE, MARIO_MARIO_SOUND_PLAYED);
 
     if (!(m->input & INPUT_NONZERO_ANALOG)) {
-        m->forwardVel = approach_f32(m->forwardVel, 0.0f, 0.35f, 0.35f);
+        f32 deltaFrames = mario_get_delta_frames();
+
+        m->forwardVel = approach_f32(m->forwardVel, 0.0f, 0.35f * deltaFrames,
+                                     0.35f * deltaFrames);
     }
 
     update_lava_boost_or_twirling(m);
@@ -1659,8 +1671,7 @@ s32 act_shot_from_cannon(struct MarioState *m) {
 #else
             if (newcam_active == 0)
                 set_camera_mode(m->area->camera, m->area->camera->defMode, 1);
-            else
-            {
+            else {
                 m->area->camera->mode = CAMERA_MODE_NEWCAM;
                 gLakituState.mode = CAMERA_MODE_NEWCAM;
             }
@@ -1683,8 +1694,7 @@ s32 act_shot_from_cannon(struct MarioState *m) {
 #else
             if (newcam_active == 0)
                 set_camera_mode(m->area->camera, m->area->camera->defMode, 1);
-            else
-            {
+            else {
                 m->area->camera->mode = CAMERA_MODE_NEWCAM;
                 gLakituState.mode = CAMERA_MODE_NEWCAM;
             }
@@ -1722,8 +1732,7 @@ s32 act_flying(struct MarioState *m) {
 #else
             if (newcam_active == 0)
                 set_camera_mode(m->area->camera, m->area->camera->defMode, 1);
-            else
-            {
+            else {
                 m->area->camera->mode = CAMERA_MODE_NEWCAM;
                 gLakituState.mode = CAMERA_MODE_NEWCAM;
             }
@@ -1739,8 +1748,7 @@ s32 act_flying(struct MarioState *m) {
 #else
             if (newcam_active == 0)
                 set_camera_mode(m->area->camera, m->area->camera->defMode, 1);
-            else
-            {
+            else {
                 m->area->camera->mode = CAMERA_MODE_NEWCAM;
                 gLakituState.mode = CAMERA_MODE_NEWCAM;
             }
@@ -1754,9 +1762,8 @@ s32 act_flying(struct MarioState *m) {
         set_camera_mode(m->area->camera, CAMERA_MODE_BEHIND_MARIO, 1);
 #else
         if (newcam_active == 0)
-           set_camera_mode(m->area->camera, CAMERA_MODE_BEHIND_MARIO, 1);
-        else
-        {
+            set_camera_mode(m->area->camera, CAMERA_MODE_BEHIND_MARIO, 1);
+        else {
             m->area->camera->mode = CAMERA_MODE_NEWCAM;
             gLakituState.mode = CAMERA_MODE_NEWCAM;
         }
@@ -1805,8 +1812,7 @@ s32 act_flying(struct MarioState *m) {
 #else
             if (newcam_active == 0)
                 set_camera_mode(m->area->camera, m->area->camera->defMode, 1);
-            else
-            {
+            else {
                 m->area->camera->mode = CAMERA_MODE_NEWCAM;
                 gLakituState.mode = CAMERA_MODE_NEWCAM;
             }
@@ -1823,29 +1829,30 @@ s32 act_flying(struct MarioState *m) {
                     m->vel[1] = 0.0f;
                 }
 
-                play_sound((m->flags & MARIO_METAL_CAP) ? SOUND_ACTION_METAL_BONK
-                                                        : SOUND_ACTION_BONK,
+                play_sound((m->flags & MARIO_METAL_CAP) ? SOUND_ACTION_METAL_BONK : SOUND_ACTION_BONK,
                            m->marioObj->header.gfx.cameraToObject);
 
                 m->particleFlags |= PARTICLE_VERTICAL_STAR;
                 set_mario_action(m, ACT_BACKWARD_AIR_KB, 0);
 #ifndef BETTERCAMERA
-            set_camera_mode(m->area->camera, m->area->camera->defMode, 1);
-#else
-            if (newcam_active == 0)
                 set_camera_mode(m->area->camera, m->area->camera->defMode, 1);
-            else
-            {
-                m->area->camera->mode = CAMERA_MODE_NEWCAM;
-                gLakituState.mode = CAMERA_MODE_NEWCAM;
-            }
+#else
+                if (newcam_active == 0)
+                    set_camera_mode(m->area->camera, m->area->camera->defMode, 1);
+                else {
+                    m->area->camera->mode = CAMERA_MODE_NEWCAM;
+                    gLakituState.mode = CAMERA_MODE_NEWCAM;
+                }
 #endif
             } else {
-                if (m->actionTimer++ == 0) {
+                u16 prevActionTimer = m->actionTimer;
+
+                m->actionTimer = mario_increment_timer_u16(m->actionTimer, 30);
+                if (prevActionTimer == 0) {
                     play_sound(SOUND_ACTION_HIT, m->marioObj->header.gfx.cameraToObject);
                 }
 
-                if (m->actionTimer == 30) {
+                if (m->actionTimer >= 30) {
                     m->actionTimer = 0;
                 }
 
@@ -1921,8 +1928,7 @@ s32 act_flying_triple_jump(struct MarioState *m) {
 #else
             if (newcam_active == 0)
                 set_camera_mode(m->area->camera, m->area->camera->defMode, 1);
-            else
-            {
+            else {
                 m->area->camera->mode = CAMERA_MODE_NEWCAM;
                 gLakituState.mode = CAMERA_MODE_NEWCAM;
             }
@@ -1970,8 +1976,7 @@ s32 act_flying_triple_jump(struct MarioState *m) {
 #else
             if (newcam_active == 0)
                 set_camera_mode(m->area->camera, m->area->camera->defMode, 1);
-            else
-            {
+            else {
                 m->area->camera->mode = CAMERA_MODE_NEWCAM;
                 gLakituState.mode = CAMERA_MODE_NEWCAM;
             }
@@ -1986,8 +1991,14 @@ s32 act_flying_triple_jump(struct MarioState *m) {
     }
 
 #ifndef BETTERCAMERA
-    if (m->actionTimer++ == 10 && m->area->camera->mode != CAMERA_MODE_BEHIND_MARIO) {
-        set_camera_mode(m->area->camera, CAMERA_MODE_BEHIND_MARIO, 1);
+    {
+        u16 prevActionTimer = m->actionTimer;
+
+        m->actionTimer = mario_increment_timer_u16(m->actionTimer, 0xFFFF);
+        if (mario_timer_crossed_u16(prevActionTimer, m->actionTimer, 11)
+            && m->area->camera->mode != CAMERA_MODE_BEHIND_MARIO) {
+            set_camera_mode(m->area->camera, CAMERA_MODE_BEHIND_MARIO, 1);
+        }
     }
 #endif
 
@@ -2049,8 +2060,8 @@ s32 act_vertical_wind(struct MarioState *m) {
             break;
     }
 
-    m->marioObj->header.gfx.angle[0] = (s16)(6144.0f * intendedMag * coss(intendedDYaw));
-    m->marioObj->header.gfx.angle[2] = (s16)(-4096.0f * intendedMag * sins(intendedDYaw));
+    m->marioObj->header.gfx.angle[0] = (s16) (6144.0f * intendedMag * coss(intendedDYaw));
+    m->marioObj->header.gfx.angle[2] = (s16) (-4096.0f * intendedMag * sins(intendedDYaw));
     return FALSE;
 }
 

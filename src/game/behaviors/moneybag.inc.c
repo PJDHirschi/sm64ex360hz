@@ -97,6 +97,8 @@ void moneybag_jump(s8 collisionFlags) {
                 o->oMoneybagJumpState = MONEYBAG_JUMP_LANDING;
                 o->oForwardVel = 0;
                 o->header.gfx.unk38.animFrame = 0;
+                obj_sync_anim_frame_assist(o);
+                obj_sync_anim_frame_assist(o);
             }
             break;
 

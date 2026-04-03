@@ -189,6 +189,10 @@ struct Painting **sPaintingGroups[] = {
 s16 gPaintingUpdateCounter = 1;
 s16 gLastPaintingUpdateCounter = 0;
 
+static f32 get_painting_interpolated_timer(struct Painting *painting) {
+    return painting->rippleTimer - (1.0f - gRenderInterpolationFactor);
+}
+
 /**
  * Stop paintings in paintingGroup from rippling if their id is different from *idptr.
  */
@@ -614,7 +618,7 @@ s16 calculate_ripple_at_point(struct Painting *painting, f32 posX, f32 posY) {
     /// Controls how fast the ripple spreads
     f32 dispersionFactor = painting->dispersionFactor;
     /// How far the ripple has spread
-    f32 rippleTimer = painting->rippleTimer;
+    f32 rippleTimer = get_painting_interpolated_timer(painting);
     /// x and y ripple origin
     f32 rippleX = painting->rippleX;
     f32 rippleY = painting->rippleY;
@@ -1214,6 +1218,7 @@ void floor_painting_update(struct Painting *painting, struct Painting *paintingG
  */
 Gfx *geo_painting_draw(s32 callContext, struct GraphNode *node, UNUSED void *context) {
     struct GraphNodeGenerated *gen = (struct GraphNodeGenerated *) node;
+    u32 *params = &gen->parameter;
     s32 group = (gen->parameter >> 8) & 0xFF;
     s32 id = gen->parameter & 0xFF;
     Gfx *paintingDlist = NULL;
@@ -1222,30 +1227,33 @@ Gfx *geo_painting_draw(s32 callContext, struct GraphNode *node, UNUSED void *con
 
     if (callContext != GEO_CONTEXT_RENDER) {
         reset_painting(painting);
+        SET_HIGH_U16_OF_32(*params, 0);
     } else if (callContext == GEO_CONTEXT_RENDER) {
+        if (GET_HIGH_U16_OF_32(*params) != gAreaUpdateCounter) {
+            // Update the ddd painting before drawing once per simulation step.
+            if (group == 1 && id == PAINTING_ID_DDD) {
+                move_ddd_painting(painting, 3456.0f, 5529.6f, 20.0f);
+            }
 
-        // Update the ddd painting before drawing
-        if (group == 1 && id == PAINTING_ID_DDD) {
-            move_ddd_painting(painting, 3456.0f, 5529.6f, 20.0f);
+            painting_update_floors(painting);
+            switch ((s16) painting->pitch) {
+                // only paintings with 0 pitch are treated as walls
+                case 0:
+                    wall_painting_update(painting, paintingGroup);
+                    break;
+                default:
+                    floor_painting_update(painting, paintingGroup);
+                    break;
+            }
+
+            SET_HIGH_U16_OF_32(*params, gAreaUpdateCounter);
         }
 
         // Determine if the painting is transparent
         set_painting_layer(gen, painting);
 
-        // Draw before updating
+        // Draw every render frame using the most recent simulation state.
         paintingDlist = display_painting(painting);
-
-        // Update the painting
-        painting_update_floors(painting);
-        switch ((s16) painting->pitch) {
-            // only paintings with 0 pitch are treated as walls
-            case 0:
-                wall_painting_update(painting, paintingGroup);
-                break;
-            default:
-                floor_painting_update(painting, paintingGroup);
-                break;
-        }
     }
     return paintingDlist;
 }
@@ -1261,6 +1269,10 @@ Gfx *geo_painting_update(s32 callContext, UNUSED struct GraphNode *node, UNUSED 
         gLastPaintingUpdateCounter = gAreaUpdateCounter - 1;
         gPaintingUpdateCounter = gAreaUpdateCounter;
     } else {
+        if (gPaintingUpdateCounter == gAreaUpdateCounter) {
+            return NULL;
+        }
+
         gLastPaintingUpdateCounter = gPaintingUpdateCounter;
         gPaintingUpdateCounter = gAreaUpdateCounter;
 

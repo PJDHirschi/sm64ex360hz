@@ -45,6 +45,7 @@ struct CreditsEntry *gCurrCreditsEntry = NULL;
 Vp *D_8032CE74 = NULL;
 Vp *D_8032CE78 = NULL;
 s16 gWarpTransDelay = 0;
+static f32 sWarpTransitionDelayRemainder = 0.0f;
 u32 gFBSetColor = 0;
 u32 gWarpTransFBSetColor = 0;
 u8 gWarpTransRed = 0;
@@ -365,6 +366,7 @@ void play_transition(s16 transType, s16 time, u8 red, u8 green, u8 blue) {
  */
 void play_transition_after_delay(s16 transType, s16 time, u8 red, u8 green, u8 blue, s16 delay) {
     gWarpTransDelay = delay; // Number of frames to delay playing the transition.
+    sWarpTransitionDelayRemainder = 0.0f;
     play_transition(transType, time, red, green, blue);
 }
 
@@ -408,7 +410,18 @@ void render_game(void) {
                     }
                 }
             } else {
-                gWarpTransDelay--;
+                sWarpTransitionDelayRemainder += screen_transition_get_delta_frames();
+                if (sWarpTransitionDelayRemainder >= 1.0f) {
+                    s16 delayFrames = (s16) sWarpTransitionDelayRemainder;
+                    sWarpTransitionDelayRemainder -= delayFrames;
+
+                    if (delayFrames >= gWarpTransDelay) {
+                        gWarpTransDelay = 0;
+                        sWarpTransitionDelayRemainder = 0.0f;
+                    } else {
+                        gWarpTransDelay -= delayFrames;
+                    }
+                }
             }
         }
     } else {

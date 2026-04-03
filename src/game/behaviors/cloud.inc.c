@@ -62,6 +62,7 @@ static void cloud_act_fwoosh_hidden(void) {
  * long enough, blow wind at him.
  */
 static void cloud_fwoosh_update(void) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
 #ifndef NODRAWINGDISTANCE
     if (o->oDistanceToMario > 2500.0f) {
         o->oAction = CLOUD_ACT_UNLOAD;
@@ -87,7 +88,7 @@ static void cloud_fwoosh_update(void) {
 
             // If mario stays nearby for 100 frames, begin blowing
             if (o->oDistanceToMario < 1000.0f) {
-                if (o->oTimer > 100) {
+                if (nextTimer > 100) {
                     o->oCloudBlowing = TRUE;
                     o->oCloudGrowSpeed = 0.14f;
                 }

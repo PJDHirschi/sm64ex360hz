@@ -138,6 +138,8 @@ void wiggler_init_segments(void) {
         }
 
         o->header.gfx.unk38.animFrame = -1;
+        obj_sync_anim_frame_assist(o);
+        obj_sync_anim_frame_assist(o);
 
         // Spawn each body part
         for (i = 1; i <= 3; i++) {
@@ -146,6 +148,8 @@ void wiggler_init_segments(void) {
             if (bodyPart != NULL) {
                 obj_init_animation_with_sound(bodyPart, wiggler_seg5_anims_0500C874, 0);
                 bodyPart->header.gfx.unk38.animFrame = (23 * i) % 26 - 1;
+                obj_sync_anim_frame_assist(bodyPart);
+                obj_sync_anim_frame_assist(bodyPart);
             }
         }
 

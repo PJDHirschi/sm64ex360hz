@@ -97,8 +97,11 @@ void bully_act_knockback(void) {
         o->oFlags |= 0x8; /* bit 3 */
         o->oMoveAngleYaw = o->oFaceAngleYaw;
         obj_turn_toward_object(o, gMarioObject, 16, 1280);
-    } else
+    } else {
         o->header.gfx.unk38.animFrame = 0;
+        obj_sync_anim_frame_assist(o);
+        obj_sync_anim_frame_assist(o);
+    }
 
     if (o->oBullyKBTimerAndMinionKOCounter == 18) {
         o->oAction = BULLY_ACT_CHASE_MARIO;

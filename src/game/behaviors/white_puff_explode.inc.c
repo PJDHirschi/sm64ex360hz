@@ -2,6 +2,7 @@
 
 void bhv_white_puff_exploding_loop(void) {
     f32 sp24;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     if (o->oTimer == 0) {
         cur_obj_compute_vel_xz();
         o->oWhitePuffUnkF4 = o->header.gfx.scale[0];
@@ -22,7 +23,7 @@ void bhv_white_puff_exploding_loop(void) {
     cur_obj_apply_drag_xz(o->oDragStrength);
     if (o->oVelY > 100.0f)
         o->oVelY = 100.0f;
-    if (o->oTimer > 20)
+    if (nextTimer > 20)
         obj_mark_for_deletion(o);
     if (o->oOpacity) {
         o->oOpacity += o->oWhitePuffUnkF8;

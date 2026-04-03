@@ -93,9 +93,10 @@ void water_ring_set_scale(f32 avgScale) {
 }
 
 void water_ring_act_collected(void) {
-    f32 avgScale = (f32) o->oTimer * 0.2 + o->oWaterRingAvgScale;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
+    f32 avgScale = (f32) nextTimer * 0.2f + o->oWaterRingAvgScale;
 
-    if (o->oTimer >= 21)
+    if (nextTimer >= 21)
         o->activeFlags = ACTIVE_FLAG_DEACTIVATED;
 
     o->oOpacity -= 10;
@@ -106,14 +107,15 @@ void water_ring_act_collected(void) {
 }
 
 void water_ring_act_not_collected(void) {
-    f32 avgScale = (f32) o->oTimer / 225.0 * 3.0 + 0.5;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
+    f32 avgScale = (f32) nextTimer / 225.0f * 3.0f + 0.5f;
 
     //! In this case ringSpawner and ringManager are the same object,
     //  because the Jet Stream Ring Spawner is its own parent object.
     struct Object *ringSpawner = o->parentObj;
     struct Object *ringManager = ringSpawner->parentObj;
 
-    if (o->oTimer >= 226) {
+    if (nextTimer >= 226) {
         o->oOpacity -= 2;
         if (o->oOpacity < 3)
             o->activeFlags = ACTIVE_FLAG_DEACTIVATED;
@@ -128,7 +130,7 @@ void water_ring_act_not_collected(void) {
 
     if (ringSpawner->oWaterRingSpawnerRingsCollected == 4
         && o->oWaterRingIndex == ringManager->oWaterRingMgrLastRingCollected + 1)
-        o->oOpacity = sins(o->oTimer * 0x1000) * 200.0f + 50.0f;
+        o->oOpacity = sins(nextTimer * 0x1000) * 200.0f + 50.0f;
 
     o->oWaterRingAvgScale = avgScale;
 }
@@ -156,14 +158,18 @@ void water_ring_spawner_act_inactive(void) {
     //  parent. The Jet Stream Ring Spawner functions as both a spawner and a Ring Manager.
     struct Object *currentObj = o->parentObj;
     struct Object *waterRing;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
 
     //! Because the index counter overflows at 10000, it's possible to wait
     //  for about 4 hours and 38 minutes if you miss a ring, and the index will
     //  come around again.
     if (o->oTimer == 300)
         o->oTimer = 0;
-    if ((o->oTimer == 0) || (o->oTimer == 50) || (o->oTimer == 150) || (o->oTimer == 200)
-        || (o->oTimer == 250)) {
+    if (obj_timer_value_crossed_u32(o->oTimer, nextTimer, 50)
+        || obj_timer_value_crossed_u32(o->oTimer, nextTimer, 150)
+        || obj_timer_value_crossed_u32(o->oTimer, nextTimer, 200)
+        || obj_timer_value_crossed_u32(o->oTimer, nextTimer, 250)
+        || o->oTimer == 0) {
         waterRing = spawn_object(o, MODEL_WATER_RING, bhvJetStreamWaterRing);
         waterRing->oWaterRingIndex = currentObj->oWaterRingMgrNextRingIndex;
         currentObj->oWaterRingMgrNextRingIndex++;
@@ -197,14 +203,15 @@ void bhv_manta_ray_water_ring_init(void) {
 }
 
 void manta_water_ring_act_not_collected(void) {
-    f32 avgScale = (f32) o->oTimer / 50.0f * 1.3 + 0.1;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
+    f32 avgScale = (f32) nextTimer / 50.0f * 1.3f + 0.1f;
     struct Object *ringSpawner = o->parentObj;
     struct Object *ringManager = ringSpawner->parentObj;
 
     if (avgScale > 1.3)
         avgScale = 1.3;
 
-    if (o->oTimer >= 151) {
+    if (nextTimer >= 151) {
         o->oOpacity -= 2;
         if (o->oOpacity < 3)
             o->activeFlags = ACTIVE_FLAG_DEACTIVATED;
@@ -216,7 +223,7 @@ void manta_water_ring_act_not_collected(void) {
 
     if (ringSpawner->oWaterRingSpawnerRingsCollected == 4
         && o->oWaterRingIndex == ringManager->oWaterRingMgrLastRingCollected + 1)
-        o->oOpacity = sins(o->oTimer * 0x1000) * 200.0f + 50.0f;
+        o->oOpacity = sins(nextTimer * 0x1000) * 200.0f + 50.0f;
 
     o->oWaterRingAvgScale = avgScale;
 }

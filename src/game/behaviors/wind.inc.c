@@ -12,6 +12,7 @@ void spawn_wind_particles(s16 pitch, s16 yaw) {
 void bhv_wind_loop(void) {
     s16 sp2E = 500;
     f32 sp28 = 1.0f;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     if (o->oTimer == 0) {
         o->oOpacity = 100;
         if (o->oMoveAnglePitch == 0) {
@@ -31,7 +32,7 @@ void bhv_wind_loop(void) {
         obj_set_billboard(o);
         cur_obj_scale(sp28);
     }
-    if (o->oTimer > 8)
+    if (nextTimer > 8)
         obj_mark_for_deletion(o);
     o->oFaceAnglePitch += 4000.0f + 2000.0f * random_float();
     o->oFaceAngleYaw += 4000.0f + 2000.0f * random_float();

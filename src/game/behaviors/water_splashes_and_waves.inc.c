@@ -59,6 +59,7 @@ void bhv_water_splash_spawn_droplets(void) {
 void bhv_water_droplet_loop(void) {
     UNUSED u32 unusedVar;
     f32 waterLevel = find_water_level(o->oPosX, o->oPosZ);
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
 
     if (o->oTimer == 0) {
         if (cur_obj_has_model(MODEL_FISH))
@@ -76,7 +77,7 @@ void bhv_water_droplet_loop(void) {
             // Create the smaller splash
             try_to_spawn_object(0, 1.0f, o, MODEL_SMALL_WATER_SPLASH, bhvWaterDropletSplash);
             obj_mark_for_deletion(o);
-        } else if (o->oTimer > 20)
+        } else if (nextTimer > 20)
             obj_mark_for_deletion(o);
     }
     if (waterLevel < -10000.0f)

@@ -2,6 +2,7 @@
 
 void water_level_pillar_undrained(void) {
     struct Object *sp1C;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     switch (o->oAction) {
         case 0:
             if (cur_obj_is_mario_ground_pounding_platform()) {
@@ -10,7 +11,7 @@ void water_level_pillar_undrained(void) {
             }
             break;
         case 1:
-            if (o->oTimer < 4)
+            if (nextTimer < 4)
                 o->oPosY -= 20.0f;
             else
                 o->oAction++;
@@ -35,7 +36,7 @@ void water_level_pillar_undrained(void) {
             break;
         case 4:
             cur_obj_play_sound_1(SOUND_ENV_WATER_DRAIN);
-            if (o->oTimer < 300) {
+            if (nextTimer < 300) {
                 gEnvironmentLevels[2] =
                     (s32) approach_f32_symmetric(gEnvironmentLevels[2], -2450.0f, 5.0f);
                 gEnvironmentLevels[0] =

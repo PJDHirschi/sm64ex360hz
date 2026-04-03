@@ -62,6 +62,7 @@ void bhv_hidden_blue_coin_loop(void) {
 void bhv_blue_coin_switch_loop(void) {
     // The switch's model is 1/3 size.
     cur_obj_scale(3.0f);
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
 
     switch (o->oAction) {
         case BLUE_COIN_SWITCH_ACT_IDLE:
@@ -89,7 +90,7 @@ void bhv_blue_coin_switch_loop(void) {
             // Recede for 6 frames before going invisible and ticking.
             // This is probably an off-by-one error, since the switch is 100 units tall
             // and recedes at 20 units/frame, which means it will fully recede after 5 frames.
-            if (o->oTimer > 5) {
+            if (nextTimer > 5) {
                 cur_obj_hide();
 
                 // Set to BLUE_COIN_SWITCH_ACT_TICKING
@@ -110,7 +111,7 @@ void bhv_blue_coin_switch_loop(void) {
             break;
         case BLUE_COIN_SWITCH_ACT_TICKING:
             // Tick faster when the blue coins start blinking
-            if (o->oTimer < 200) {
+            if (nextTimer < 200) {
                 play_sound(SOUND_GENERAL2_SWITCH_TICK_FAST, gDefaultSoundArgs);
             } else {
                 play_sound(SOUND_GENERAL2_SWITCH_TICK_SLOW, gDefaultSoundArgs);
@@ -118,7 +119,7 @@ void bhv_blue_coin_switch_loop(void) {
 
             // Delete the switch (which stops the sound) after the last coin is collected,
             // or after the coins unload after the 240-frame timer expires.
-            if (cur_obj_nearest_object_with_behavior(bhvHiddenBlueCoin) == NULL || o->oTimer > 240) {
+            if (cur_obj_nearest_object_with_behavior(bhvHiddenBlueCoin) == NULL || nextTimer > 240) {
                 obj_mark_for_deletion(o);
             }
 

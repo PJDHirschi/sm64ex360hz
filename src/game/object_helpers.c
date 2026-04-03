@@ -5,6 +5,7 @@
 #include "behavior_actions.h"
 #include "behavior_data.h"
 #include "camera.h"
+#include "course_table.h"
 #include "debug.h"
 #include "dialog_ids.h"
 #include "engine/behavior_script.h"
@@ -32,20 +33,40 @@ s16 D_8032F0A4[] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80 };
 static s8 sLevelsWithRooms[] = { LEVEL_BBH, LEVEL_CASTLE, LEVEL_HMC, -1 };
 
 static s32 clear_move_flag(u32 *, s32);
+static s32 get_object_pool_index(struct Object *obj);
+static s32 obj_anim_frame_was_crossed(struct GraphNodeObject_sub *animInfo, s32 targetFrame);
 
 #define o gCurrentObject
 
-Gfx *geo_update_projectile_pos_from_parent(s32 callContext, UNUSED struct GraphNode *node, Mat4 mtx) {
-    Mat4 sp20;
-    struct Object *sp1C;
+static s32 get_object_pool_index(struct Object *obj) {
+    if (obj >= &gObjectPool[0] && obj < &gObjectPool[OBJECT_POOL_CAPACITY]) {
+        return obj - &gObjectPool[0];
+    }
 
+    return -1;
+}
+
+static s32 wrap_switch_case_index(s32 value, s32 numCases) {
+    if (numCases <= 0) {
+        return 0;
+    }
+
+    value %= numCases;
+    if (value < 0) {
+        value += numCases;
+    }
+
+    return value;
+}
+
+static s32 use_current_visual_case_only(void) {
+    return TRUE;
+}
+
+Gfx *geo_update_projectile_pos_from_parent(s32 callContext, UNUSED struct GraphNode *node, Mat4 mtx) {
     if (callContext == GEO_CONTEXT_RENDER) {
-        sp1C = (struct Object *) gCurGraphNodeObject; // TODO: change global type to Object pointer
-        if (sp1C->prevObj) {
-            create_transformation_from_matrices(sp20, mtx, *gCurGraphNodeCamera->matrixPtr);
-            obj_update_pos_from_parent_transformation(sp20, sp1C->prevObj);
-            obj_set_gfx_pos_from_pos(sp1C->prevObj);
-        }
+        // Read-only on purpose.
+        // Updating a live object position here creates a visible duplicate/trail while sliding.
     }
     return NULL;
 }
@@ -56,6 +77,7 @@ Gfx *geo_update_layer_transparency(s32 callContext, struct GraphNode *node, UNUS
     struct GraphNodeGenerated *currentGraphNode;
     UNUSED struct GraphNodeGenerated *sp2C;
     s32 objectOpacity;
+    s32 animState;
 
     dlStart = NULL;
 
@@ -69,6 +91,7 @@ Gfx *geo_update_layer_transparency(s32 callContext, struct GraphNode *node, UNUS
         }
 
         objectOpacity = objectGraphNode->oOpacity;
+        animState = 0;
         dlStart = alloc_display_list(sizeof(Gfx) * 3);
 
         dlHead = dlStart;
@@ -81,8 +104,6 @@ Gfx *geo_update_layer_transparency(s32 callContext, struct GraphNode *node, UNUS
                 currentGraphNode->fnNode.node.flags =
                 0x100 | (currentGraphNode->fnNode.node.flags & 0xFF);
             }
-
-            objectGraphNode->oAnimState = 0;
         } else {
             if (currentGraphNode->parameter == 20) {
                 currentGraphNode->fnNode.node.flags =
@@ -92,7 +113,7 @@ Gfx *geo_update_layer_transparency(s32 callContext, struct GraphNode *node, UNUS
                 0x500 | (currentGraphNode->fnNode.node.flags & 0xFF);
             }
 
-            objectGraphNode->oAnimState = 1;
+            animState = 1;
 
 #ifdef VERSION_JP
             if (currentGraphNode->parameter == 10) {
@@ -106,7 +127,7 @@ Gfx *geo_update_layer_transparency(s32 callContext, struct GraphNode *node, UNUS
             }
 #else // gDebugInfo accesses were removed in all non-JP versions.
             if (objectOpacity == 0 && segmented_to_virtual(bhvBowser) == objectGraphNode->behavior) {
-                objectGraphNode->oAnimState = 2;
+                animState = 2;
             }
             // the debug info check was removed in US. so we need to
             // perform the only necessary check instead of the debuginfo
@@ -118,6 +139,8 @@ Gfx *geo_update_layer_transparency(s32 callContext, struct GraphNode *node, UNUS
             }
 #endif
         }
+
+        objectGraphNode->oAnimState = animState;
 
         gDPSetEnvColor(dlHead++, 255, 255, 255, objectOpacity);
         gSPEndDisplayList(dlHead);
@@ -140,6 +163,8 @@ Gfx *geo_switch_anim_state(s32 callContext, struct GraphNode *node) {
 #endif
     struct Object *obj;
     struct GraphNodeSwitchCase *switchCase;
+    s32 animState;
+    s32 prevAnimState;
 
     if (callContext == GEO_CONTEXT_RENDER) {
         obj = (struct Object *) gCurGraphNodeObject; // TODO: change global type to Object pointer
@@ -152,16 +177,36 @@ Gfx *geo_switch_anim_state(s32 callContext, struct GraphNode *node) {
             obj = gCurGraphNodeHeldObject->objNode;
         }
 
-        // if the case is greater than the number of cases, set to 0 to avoid overflowing
-        // the switch.
-        if (obj->oAnimState >= switchCase->numCases) {
-            obj->oAnimState = 0;
-        }
+        prevAnimState = wrap_switch_case_index(geo_get_prev_object_anim_state(obj), switchCase->numCases);
+        animState = wrap_switch_case_index(obj->oAnimState, switchCase->numCases);
 
         // assign the case number for execution.
-        switchCase->selectedCase = obj->oAnimState;
+        switchCase->selectedCase = use_current_visual_case_only()
+                                       ? animState
+                                       : ((gRenderInterpolationFactor < 0.5f) ? prevAnimState
+                                                                              : animState);
     }
 
+    return NULL;
+}
+
+Gfx *geo_coin_spin(s32 callContext, struct GraphNode *node, UNUSED Mat4 *c) {
+    struct GraphNodeRotation *rotNode = (struct GraphNodeRotation *) node->next;
+    struct Object *obj;
+    f32 spinAngle;
+
+    if (callContext != GEO_CONTEXT_RENDER) {
+        return NULL;
+    }
+
+    obj = (struct Object *) gCurGraphNodeObject;
+    if (gCurGraphNodeHeldObject != NULL) {
+        obj = gCurGraphNodeHeldObject->objNode;
+    }
+
+    // Use the object timer for the visual phase so render-time state clobbers do not freeze the spin.
+    spinAngle = (f32) (obj->oTimer & 7);
+    rotNode->rotation[1] = (s16) (spinAngle * 0x2000);
     return NULL;
 }
 
@@ -173,6 +218,8 @@ Gfx *geo_switch_area(s32 callContext, struct GraphNode *node) {
 #endif
     s16 sp26;
     struct Surface *sp20;
+    static u16 sLastRoomUpdateCounter = 0xFFFF;
+    static s16 sCachedMarioRoom = 0;
     UNUSED struct Object *sp1C =
         (struct Object *) gCurGraphNodeObject; // TODO: change global type to Object pointer
     struct GraphNodeSwitchCase *switchCase = (struct GraphNodeSwitchCase *) node;
@@ -181,22 +228,27 @@ Gfx *geo_switch_area(s32 callContext, struct GraphNode *node) {
         if (gMarioObject == NULL) {
             switchCase->selectedCase = 0;
         } else {
-            gFindFloorIncludeSurfaceIntangible = TRUE;
+            if (sLastRoomUpdateCounter != gAreaUpdateCounter) {
+                gFindFloorIncludeSurfaceIntangible = TRUE;
+                find_floor(gMarioObject->oPosX, gMarioObject->oPosY, gMarioObject->oPosZ, &sp20);
 
-            find_floor(gMarioObject->oPosX, gMarioObject->oPosY, gMarioObject->oPosZ, &sp20);
-
-            if (sp20) {
-                gMarioCurrentRoom = sp20->room;
-                sp26 = sp20->room - 1;
-                print_debug_top_down_objectinfo("areainfo %d", sp20->room);
-
-                if (sp26 >= 0) {
-                    switchCase->selectedCase = sp26;
+                if (sp20) {
+                    sCachedMarioRoom = sp20->room;
+                    gMarioCurrentRoom = sp20->room;
+                    print_debug_top_down_objectinfo("areainfo %d", sp20->room);
                 }
+                sLastRoomUpdateCounter = gAreaUpdateCounter;
+            }
+
+            sp26 = sCachedMarioRoom - 1;
+            if (sp26 >= 0) {
+                switchCase->selectedCase = sp26;
             }
         }
     } else {
         switchCase->selectedCase = 0;
+        sLastRoomUpdateCounter = 0xFFFF;
+        sCachedMarioRoom = 0;
     }
 
     return NULL;
@@ -537,6 +589,7 @@ struct Object *spawn_object_at_origin(struct Object *parent, UNUSED s32 unusedAr
 
     geo_obj_init((struct GraphNodeObject *) &obj->header.gfx, gLoadedGraphNodes[model], gVec3fZero,
                  gVec3sZero);
+    geo_sync_object_interpolation_state(obj);
 
     return obj;
 }
@@ -546,6 +599,7 @@ struct Object *spawn_object(struct Object *parent, s32 model, const BehaviorScri
 
     obj = spawn_object_at_origin(parent, 0, model, behavior);
     obj_copy_pos_and_angle(obj, parent);
+    geo_sync_object_interpolation_state(obj);
 
     return obj;
 }
@@ -570,6 +624,7 @@ struct Object *spawn_object_with_scale(struct Object *parent, s32 model, const B
     obj = spawn_object_at_origin(parent, 0, model, behavior);
     obj_copy_pos_and_angle(obj, parent);
     obj_scale(obj, scale);
+    geo_sync_object_interpolation_state(obj);
 
     return obj;
 }
@@ -589,6 +644,7 @@ struct Object *spawn_object_relative(s16 behaviorParam, s16 relativePosX, s16 re
 
     obj->oBehParams2ndByte = behaviorParam;
     obj->oBehParams = (behaviorParam & 0xFF) << 16;
+    geo_sync_object_interpolation_state(obj);
 
     return obj;
 }
@@ -726,6 +782,15 @@ void cur_obj_init_animation(s32 animIndex) {
     geo_obj_init_animation(&o->header.gfx, &anims[animIndex]);
 }
 
+static void cur_obj_sync_anim_frame_assist(void) {
+    o->header.gfx.unk38.animFrameAccelAssist = o->header.gfx.unk38.animFrame << 16;
+    geo_sync_visual_animation_state(&o->header.gfx.unk38);
+}
+
+void obj_sync_anim_frame_assist(struct Object *obj) {
+    obj->header.gfx.unk38.animFrameAccelAssist = obj->header.gfx.unk38.animFrame << 16;
+    geo_sync_visual_animation_state(&obj->header.gfx.unk38);
+}
 
 void cur_obj_init_animation_with_sound(s32 animIndex) {
     struct Animation **anims = o->oAnimations;
@@ -969,6 +1034,7 @@ void cur_obj_set_vel_from_mario_vel(f32 f12, f32 f14) {
 BAD_RETURN(s16) cur_obj_reverse_animation(void) {
     if (o->header.gfx.unk38.animFrame >= 0) {
         o->header.gfx.unk38.animFrame--;
+        cur_obj_sync_anim_frame_assist();
     }
 }
 
@@ -976,22 +1042,67 @@ BAD_RETURN(s32) cur_obj_extend_animation_if_at_end(void) {
     s32 sp4 = o->header.gfx.unk38.animFrame;
     s32 sp0 = o->header.gfx.unk38.curAnim->unk08 - 2;
 
-    if (sp4 == sp0) o->header.gfx.unk38.animFrame--;
+    if (sp4 == sp0) {
+        o->header.gfx.unk38.animFrame--;
+        cur_obj_sync_anim_frame_assist();
+    }
+}
+
+static s32 obj_anim_frame_was_crossed(struct GraphNodeObject_sub *animInfo, s32 targetFrame) {
+    struct Animation *anim = animInfo->curAnim;
+    s32 deltaFrames = obj_get_delta_frame_count();
+    s32 startFrame;
+    s32 endFrame;
+    s32 previousFrame;
+    s32 span;
+
+    if (anim == NULL) {
+        return FALSE;
+    }
+
+    startFrame = anim->unk06;
+    endFrame = anim->unk08;
+    if (targetFrame < startFrame || targetFrame >= endFrame) {
+        return FALSE;
+    }
+
+    if (deltaFrames <= 0) {
+        return animInfo->animFrame == targetFrame;
+    }
+
+    span = endFrame - startFrame;
+    if (span <= 0) {
+        return animInfo->animFrame == targetFrame;
+    }
+
+    if (deltaFrames >= span && !(anim->flags & ANIM_FLAG_NOLOOP)) {
+        return TRUE;
+    }
+
+    if (anim->flags & ANIM_FLAG_FORWARD) {
+        previousFrame = animInfo->animFrame - deltaFrames;
+
+        if ((anim->flags & ANIM_FLAG_NOLOOP) || previousFrame >= startFrame) {
+            return targetFrame > previousFrame && targetFrame <= animInfo->animFrame;
+        }
+
+        return targetFrame <= animInfo->animFrame || targetFrame > previousFrame + span;
+    }
+
+    previousFrame = animInfo->animFrame + deltaFrames;
+    if ((anim->flags & ANIM_FLAG_NOLOOP) || previousFrame < endFrame) {
+        return targetFrame < previousFrame && targetFrame >= animInfo->animFrame;
+    }
+
+    return targetFrame >= animInfo->animFrame || targetFrame < previousFrame - span;
 }
 
 s32 cur_obj_check_if_near_animation_end(void) {
     u32 spC = (s32) o->header.gfx.unk38.curAnim->flags;
-    s32 sp8 = o->header.gfx.unk38.animFrame;
     s32 sp4 = o->header.gfx.unk38.curAnim->unk08 - 2;
-    s32 sp0 = FALSE;
+    s32 sp0 = obj_anim_frame_was_crossed(&o->header.gfx.unk38, sp4);
 
-    if (spC & 0x01) {
-        if (sp4 + 1 == sp8) {
-            sp0 = TRUE;
-        }
-    }
-
-    if (sp8 == sp4) {
+    if ((spC & 0x01) && obj_anim_frame_was_crossed(&o->header.gfx.unk38, sp4 + 1)) {
         sp0 = TRUE;
     }
 
@@ -999,41 +1110,30 @@ s32 cur_obj_check_if_near_animation_end(void) {
 }
 
 s32 cur_obj_check_if_at_animation_end(void) {
-    s32 sp4 = o->header.gfx.unk38.animFrame;
     s32 sp0 = o->header.gfx.unk38.curAnim->unk08 - 1;
 
-    if (sp4 == sp0) {
-        return TRUE;
-    } else {
-        return FALSE;
-    }
+    return obj_anim_frame_was_crossed(&o->header.gfx.unk38, sp0);
 }
 
 s32 cur_obj_check_anim_frame(s32 frame) {
-    s32 animFrame = o->header.gfx.unk38.animFrame;
-
-    if (animFrame == frame) {
-        return TRUE;
-    } else {
-        return FALSE;
-    }
+    return obj_anim_frame_was_crossed(&o->header.gfx.unk38, frame);
 }
 
 s32 cur_obj_check_anim_frame_in_range(s32 startFrame, s32 rangeLength) {
-    s32 animFrame = o->header.gfx.unk38.animFrame;
+    s32 frame;
 
-    if (animFrame >= startFrame && animFrame < startFrame + rangeLength) {
-        return TRUE;
-    } else {
-        return FALSE;
+    for (frame = startFrame; frame < startFrame + rangeLength; frame++) {
+        if (obj_anim_frame_was_crossed(&o->header.gfx.unk38, frame)) {
+            return TRUE;
+        }
     }
+
+    return FALSE;
 }
 
 s32 cur_obj_check_frame_prior_current_frame(s16 *a0) {
-    s16 sp6 = o->header.gfx.unk38.animFrame;
-
     while (*a0 != -1) {
-        if (*a0 == sp6) {
+        if (obj_anim_frame_was_crossed(&o->header.gfx.unk38, *a0)) {
             return TRUE;
         }
 
@@ -1900,6 +2000,7 @@ void obj_set_gfx_pos_at_obj_pos(struct Object *obj1, struct Object *obj2) {
     obj1->header.gfx.angle[0] = obj2->oMoveAnglePitch & 0xFFFF;
     obj1->header.gfx.angle[1] = obj2->oMoveAngleYaw & 0xFFFF;
     obj1->header.gfx.angle[2] = obj2->oMoveAngleRoll & 0xFFFF;
+    geo_sync_object_interpolation_state(obj1);
 }
 
 /**
@@ -2176,9 +2277,12 @@ s32 absi(s32 a0) {
 s32 cur_obj_wait_then_blink(s32 timeUntilBlinking, s32 numBlinks) {
     s32 done = FALSE;
     s32 timeBlinking;
+    u32 prevTimer = o->oTimer;
+    u32 nextTimer = obj_increment_timer_u32(prevTimer, 0xFFFFFFFF);
+    u32 blinkStartTime = (u32) timeUntilBlinking;
 
-    if (o->oTimer >= timeUntilBlinking) {
-        if ((timeBlinking = o->oTimer - timeUntilBlinking) % 2 != 0) {
+    if (nextTimer >= blinkStartTime) {
+        if ((timeBlinking = (s32) (nextTimer - blinkStartTime)) % 2 != 0) {
             o->header.gfx.node.flags |= GRAPH_RENDER_INVISIBLE;
             if (timeBlinking / 2 > numBlinks) {
                 done = TRUE;
@@ -2244,7 +2348,7 @@ void bhv_dust_smoke_loop(void) {
         obj_mark_for_deletion(o);
     }
 
-    o->oSmokeTimer++;
+    o->oSmokeTimer = obj_increment_timer_u32(o->oSmokeTimer, 0xFFFF);
 }
 
 static void stub_obj_helpers_2(void) {
@@ -2312,13 +2416,15 @@ s32 cur_obj_is_mario_on_platform(void) {
 }
 
 s32 cur_obj_shake_y_until(s32 cycles, s32 amount) {
-    if (o->oTimer % 2 != 0) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
+
+    if (nextTimer % 2 != 0) {
         o->oPosY -= amount;
     } else {
         o->oPosY += amount;
     }
 
-    if (o->oTimer == cycles * 2) {
+    if (obj_timer_value_crossed_u32(o->oTimer, nextTimer, cycles * 2)) {
         return TRUE;
     } else {
         return FALSE;
@@ -2827,6 +2933,7 @@ void obj_copy_behavior_params(struct Object *dst, struct Object *src) {
 void cur_obj_init_animation_and_anim_frame(s32 animIndex, s32 animFrame) {
     cur_obj_init_animation_with_sound(animIndex);
     o->header.gfx.unk38.animFrame = animFrame;
+    cur_obj_sync_anim_frame_assist();
 }
 
 s32 cur_obj_init_animation_and_check_if_near_end(s32 animIndex) {

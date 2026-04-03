@@ -29,15 +29,16 @@ void bhv_celebration_star_init(void) {
 }
 
 void celeb_star_act_spin_around_mario(void) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     o->oPosX = o->oHomeX + sins(o->oMoveAngleYaw) * (f32)(o->oCelebStarDiameterOfRotation / 2);
     o->oPosZ = o->oHomeZ + coss(o->oMoveAngleYaw) * (f32)(o->oCelebStarDiameterOfRotation / 2);
     o->oPosY += 5.0f;
     o->oFaceAngleYaw += 0x1000;
     o->oMoveAngleYaw += 0x2000;
 
-    if (o->oTimer == 40)
+    if (obj_timer_value_crossed_u32(o->oTimer, nextTimer, 40))
         o->oAction = CELEB_STAR_ACT_FACE_CAMERA;
-    if (o->oTimer < 35) {
+    if (nextTimer < 35) {
         spawn_object(o, MODEL_SPARKLES, bhvCelebrationStarSparkle);
         o->oCelebStarDiameterOfRotation++;
     } else
@@ -45,23 +46,24 @@ void celeb_star_act_spin_around_mario(void) {
 }
 
 void celeb_star_act_face_camera(void) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
 
-    if (o->oTimer < 10) {
+    if (nextTimer < 10) {
 #if BUGFIX_STAR_BOWSER_KEY
         if (o->oCelebStarUnkF4 == 0) {
-            cur_obj_scale((f32) o->oTimer / 10.0);
+            cur_obj_scale((f32) nextTimer / 10.0f);
         } else {
-            cur_obj_scale((f32) o->oTimer / 30.0);
+            cur_obj_scale((f32) nextTimer / 30.0f);
         }
 #else
-        cur_obj_scale((f32) o->oTimer / 10.0);
+        cur_obj_scale((f32) nextTimer / 10.0f);
 #endif
         o->oFaceAngleYaw += 0x1000;
     } else {
         o->oFaceAngleYaw = gMarioObject->header.gfx.angle[1];
     }
 
-    if (o->oTimer == 59)
+    if (obj_timer_value_crossed_u32(o->oTimer, nextTimer, 59))
         o->activeFlags = ACTIVE_FLAG_DEACTIVATED;
 }
 
@@ -78,9 +80,10 @@ void bhv_celebration_star_loop(void) {
 }
 
 void bhv_celebration_star_sparkle_loop(void) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     o->oPosY -= 15.0f;
 
-    if (o->oTimer == 12)
+    if (obj_timer_value_crossed_u32(o->oTimer, nextTimer, 12))
         o->activeFlags = ACTIVE_FLAG_DEACTIVATED;
 }
 

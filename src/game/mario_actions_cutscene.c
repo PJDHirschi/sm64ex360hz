@@ -504,6 +504,8 @@ s32 act_reading_automatic_dialog(struct MarioState *m) {
 
 s32 act_reading_sign(struct MarioState *m) {
     struct Object *marioObj = m->marioObj;
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
 
     play_sound_if_no_flag(m, SOUND_ACTION_READ_SIGN, MARIO_ACTION_SOUND_PLAYED);
 
@@ -522,10 +524,11 @@ s32 act_reading_sign(struct MarioState *m) {
             m->pos[0] += marioObj->oMarioReadingSignDPosX / 11.0f;
             m->pos[2] += marioObj->oMarioReadingSignDPosZ / 11.0f;
             // create the text box
-            if (m->actionTimer++ == 10) {
+            if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, 11)) {
                 create_dialog_inverted_box(m->usedObj->oBehParams2ndByte);
                 m->actionState = 2;
             }
+            m->actionTimer = nextActionTimer;
             break;
         // in dialog
         case 2:
@@ -601,35 +604,33 @@ s32 act_debug_free_move(struct MarioState *m) {
 void general_star_dance_handler(struct MarioState *m, s32 isInWater) {
     s32 dialogID;
     if (m->actionState == 0) {
-        switch (++m->actionTimer) {
-            case 1:
-                spawn_object(m->marioObj, MODEL_STAR, bhvCelebrationStar);
-                disable_background_sound();
-                if (m->actionArg & 1) {
-                    play_course_clear();
-                } else {
-                    if (gCurrLevelNum == LEVEL_BOWSER_1 || gCurrLevelNum == LEVEL_BOWSER_2) {
-                        play_music(SEQ_PLAYER_ENV, SEQUENCE_ARGS(15, SEQ_EVENT_CUTSCENE_COLLECT_KEY), 0);
-                    } else {
-                        play_music(SEQ_PLAYER_ENV, SEQUENCE_ARGS(15, SEQ_EVENT_CUTSCENE_COLLECT_STAR), 0);
-                    }
-                }
-                break;
+        u16 prevActionTimer = m->actionTimer;
+        u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
 
-            case 42:
-                play_sound(SOUND_MARIO_HERE_WE_GO, m->marioObj->header.gfx.cameraToObject);
-                break;
-
-            case 80:
-                if ((m->actionArg & 1) == 0) {
-                    level_trigger_warp(m, WARP_OP_STAR_EXIT);
-                } else {
-                    enable_time_stop();
-                    create_dialog_box_with_response(gLastCompletedStarNum == 7 ? DIALOG_013 : DIALOG_014);
-                    m->actionState = 1;
-                }
-                break;
+        if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, 1)) {
+            spawn_object(m->marioObj, MODEL_STAR, bhvCelebrationStar);
+            disable_background_sound();
+            if (m->actionArg & 1) {
+                play_course_clear();
+            } else if (gCurrLevelNum == LEVEL_BOWSER_1 || gCurrLevelNum == LEVEL_BOWSER_2) {
+                play_music(SEQ_PLAYER_ENV, SEQUENCE_ARGS(15, SEQ_EVENT_CUTSCENE_COLLECT_KEY), 0);
+            } else {
+                play_music(SEQ_PLAYER_ENV, SEQUENCE_ARGS(15, SEQ_EVENT_CUTSCENE_COLLECT_STAR), 0);
+            }
         }
+        if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, 42)) {
+            play_sound(SOUND_MARIO_HERE_WE_GO, m->marioObj->header.gfx.cameraToObject);
+        }
+        if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, 80)) {
+            if ((m->actionArg & 1) == 0) {
+                level_trigger_warp(m, WARP_OP_STAR_EXIT);
+            } else {
+                enable_time_stop();
+                create_dialog_box_with_response(gLastCompletedStarNum == 7 ? DIALOG_013 : DIALOG_014);
+                m->actionState = 1;
+            }
+        }
+        m->actionTimer = nextActionTimer;
     } else if (m->actionState == 1 && gDialogResponse) {
         if (gDialogResponse == 1) {
             save_file_do_save(gCurrSaveFileNum - 1);
@@ -761,13 +762,17 @@ s32 act_quicksand_death(struct MarioState *m) {
 }
 
 s32 act_eaten_by_bubba(struct MarioState *m) {
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+
     play_sound_if_no_flag(m, SOUND_MARIO_DYING, MARIO_ACTION_SOUND_PLAYED);
     set_mario_animation(m, MARIO_ANIM_A_POSE);
     m->marioObj->header.gfx.node.flags &= ~GRAPH_RENDER_ACTIVE;
     m->health = 0xFF;
-    if (m->actionTimer++ == 60) {
+    if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, 61)) {
         level_trigger_warp(m, WARP_OP_DEATH);
     }
+    m->actionTimer = nextActionTimer;
     return FALSE;
 }
 
@@ -785,6 +790,9 @@ s32 launch_mario_until_land(struct MarioState *m, s32 endAction, s32 animation, 
 }
 
 s32 act_unlocking_key_door(struct MarioState *m) {
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+
     m->faceAngle[1] = m->usedObj->oMoveAngleYaw;
 
     m->pos[0] = m->usedObj->oPosX + coss(m->faceAngle[1]) * 75.0f;
@@ -794,18 +802,16 @@ s32 act_unlocking_key_door(struct MarioState *m) {
         m->faceAngle[1] += 0x8000;
     }
 
-    if (m->actionTimer == 0) {
+    if (prevActionTimer == 0) {
         spawn_obj_at_mario_rel_yaw(m, MODEL_BOWSER_KEY_CUTSCENE, bhvBowserKeyUnlockDoor, 0);
         set_mario_animation(m, MARIO_ANIM_UNLOCK_DOOR);
     }
 
-    switch (m->marioObj->header.gfx.unk38.animFrame) {
-        case 79:
-            play_sound(SOUND_GENERAL_DOOR_INSERT_KEY, m->marioObj->header.gfx.cameraToObject);
-            break;
-        case 111:
-            play_sound(SOUND_GENERAL_DOOR_TURN_KEY, m->marioObj->header.gfx.cameraToObject);
-            break;
+    if (is_anim_past_frame(m, 79)) {
+        play_sound(SOUND_GENERAL_DOOR_INSERT_KEY, m->marioObj->header.gfx.cameraToObject);
+    }
+    if (is_anim_past_frame(m, 111)) {
+        play_sound(SOUND_GENERAL_DOOR_TURN_KEY, m->marioObj->header.gfx.cameraToObject);
     }
 
     update_mario_pos_for_anim(m);
@@ -822,7 +828,7 @@ s32 act_unlocking_key_door(struct MarioState *m) {
         set_mario_action(m, ACT_WALKING, 0);
     }
 
-    m->actionTimer++;
+    m->actionTimer = nextActionTimer;
     return FALSE;
 }
 
@@ -845,11 +851,16 @@ s32 act_unlocking_star_door(struct MarioState *m) {
             }
             break;
         case 2:
-            if (m->actionTimer++ == 70) {
+        {
+            u16 prevActionTimer = m->actionTimer;
+            u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+            if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, 71)) {
                 set_mario_animation(m, MARIO_ANIM_RETURN_STAR_APPROACH_DOOR);
                 m->actionState++;
             }
+            m->actionTimer = nextActionTimer;
             break;
+        }
         case 3:
             if (is_anim_at_end(m)) {
                 save_file_set_flags(get_door_save_file_flag(m->usedObj));
@@ -872,8 +883,10 @@ s32 act_entering_star_door(struct MarioState *m) {
     f32 targetDX;
     f32 targetDZ;
     s16 targetAngle;
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
 
-    if (m->actionTimer++ == 0) {
+    if (prevActionTimer == 0) {
         m->interactObj->oInteractStatus = 0x00010000;
 
         // ~30 degrees / 1/12 rot
@@ -922,15 +935,21 @@ s32 act_entering_star_door(struct MarioState *m) {
 
     stop_and_set_height_to_floor(m);
 
-    if (m->actionTimer == 48) {
+    if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, 48)) {
         set_mario_action(m, ACT_IDLE, 0);
     }
+
+    m->actionTimer = nextActionTimer;
 
     return FALSE;
 }
 
 s32 act_going_through_door(struct MarioState *m) {
-    if (m->actionTimer == 0) {
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+    u16 warpDelayFrames = (u16) (game_time_seconds_to_frames(1.0f) + 0.5f);
+
+    if (prevActionTimer == 0) {
         if (m->actionArg & 1) {
             m->interactObj->oInteractStatus = 0x00010000;
             set_mario_animation(m, MARIO_ANIM_PULL_DOOR_WALK_IN);
@@ -947,8 +966,10 @@ s32 act_going_through_door(struct MarioState *m) {
     stop_and_set_height_to_floor(m);
 
     if (m->actionArg & 4) {
-        if (m->actionTimer == 16) {
+        if (m->actionState == 0
+            && mario_timer_crossed_u16(prevActionTimer, nextActionTimer, warpDelayFrames)) {
             level_trigger_warp(m, WARP_OP_WARP_DOOR);
+            m->actionState = 1;
         }
     } else {
         if (is_anim_at_end(m)) {
@@ -959,7 +980,7 @@ s32 act_going_through_door(struct MarioState *m) {
         }
     }
 
-    m->actionTimer++;
+    m->actionTimer = nextActionTimer;
     return FALSE;
 }
 
@@ -985,9 +1006,12 @@ s32 act_warp_door_spawn(struct MarioState *m) {
 
 s32 act_emerge_from_pipe(struct MarioState *m) {
     struct Object *marioObj = m->marioObj;
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
 
-    if (m->actionTimer++ < 11) {
+    if (prevActionTimer < 11) {
         marioObj->header.gfx.node.flags &= ~GRAPH_RENDER_ACTIVE;
+        m->actionTimer = nextActionTimer;
         return FALSE;
     }
 
@@ -1007,6 +1031,7 @@ s32 act_emerge_from_pipe(struct MarioState *m) {
         mario_set_forward_vel(m, 0.0f);
         play_mario_landing_sound(m, SOUND_ACTION_TERRAIN_LANDING);
     }
+    m->actionTimer = nextActionTimer;
     return FALSE;
 }
 
@@ -1063,7 +1088,10 @@ s32 act_spawn_spin_landing(struct MarioState *m) {
  * particle flag that generates sparkles.
  */
 s32 act_exit_airborne(struct MarioState *m) {
-    if (15 < m->actionTimer++
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+
+    if (prevActionTimer >= 16
         && launch_mario_until_land(m, ACT_EXIT_LAND_SAVE_DIALOG, MARIO_ANIM_GENERAL_FALL, -32.0f)) {
         // heal Mario
         m->healCounter = 31;
@@ -1071,6 +1099,7 @@ s32 act_exit_airborne(struct MarioState *m) {
     // rotate him to face away from the entrance
     m->marioObj->header.gfx.angle[1] += 0x8000;
     m->particleFlags |= PARTICLE_SPARKLES;
+    m->actionTimer = nextActionTimer;
     return FALSE;
 }
 
@@ -1400,47 +1429,54 @@ s32 act_bbh_enter_jump(struct MarioState *m) {
 }
 
 s32 act_teleport_fade_out(struct MarioState *m) {
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+
     play_sound_if_no_flag(m, SOUND_ACTION_TELEPORT, MARIO_ACTION_SOUND_PLAYED);
     set_mario_animation(m, m->prevAction == ACT_CROUCHING ? MARIO_ANIM_CROUCHING
                                                           : MARIO_ANIM_FIRST_PERSON);
 
-    if (m->actionTimer == 0) {
+    if (prevActionTimer == 0) {
         queue_rumble_data(30, 70);
         func_sh_8024C89C(2);
     }
 
     m->flags |= MARIO_TELEPORTING;
 
-    if (m->actionTimer < 32) {
+    if (prevActionTimer < 32) {
         m->fadeWarpOpacity = (-m->actionTimer << 3) + 0xF8;
     }
 
-    if (m->actionTimer++ == 20) {
+    if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, 21)) {
         level_trigger_warp(m, WARP_OP_TELEPORT);
     }
 
     stop_and_set_height_to_floor(m);
+    m->actionTimer = nextActionTimer;
 
     return FALSE;
 }
 
 s32 act_teleport_fade_in(struct MarioState *m) {
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+
     play_sound_if_no_flag(m, SOUND_ACTION_TELEPORT, MARIO_ACTION_SOUND_PLAYED);
     set_mario_animation(m, MARIO_ANIM_FIRST_PERSON);
 
-    if (m->actionTimer == 0) {
+    if (prevActionTimer == 0) {
         queue_rumble_data(30, 70);
         func_sh_8024C89C(2);
     }
 
-    if (m->actionTimer < 32) {
+    if (prevActionTimer < 32) {
         m->flags |= MARIO_TELEPORTING;
         m->fadeWarpOpacity = m->actionTimer << 3;
     } else {
         m->flags &= ~MARIO_TELEPORTING;
     }
 
-    if (m->actionTimer++ == 32) {
+    if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, 33)) {
         if (m->pos[1] < m->waterLevel - 100) {
             // Check if the camera is not underwater.
             if (m->area->camera->mode != CAMERA_MODE_WATER_SURFACE) {
@@ -1453,6 +1489,7 @@ s32 act_teleport_fade_in(struct MarioState *m) {
     }
 
     stop_and_set_height_to_floor(m);
+    m->actionTimer = nextActionTimer;
 
     return FALSE;
 }
@@ -1672,12 +1709,17 @@ static void intro_cutscene_hide_hud_and_mario(struct MarioState *m) {
 #endif
 
 static void intro_cutscene_peach_lakitu_scene(struct MarioState *m) {
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+
     if ((s16) m->statusForCamera->cameraEvent != CAM_EVENT_START_INTRO) {
-        if (m->actionTimer++ == TIMER_SPAWN_PIPE) {
+        if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, TIMER_SPAWN_PIPE + 1)) {
             sIntroWarpPipeObj =
                 spawn_object_abs_with_rot(gCurrentObject, 0, MODEL_CASTLE_GROUNDS_WARP_PIPE,
                                           bhvStaticObject, -1328, 60, 4664, 0, 180, 0);
             advance_cutscene_step(m);
+        } else {
+            m->actionTimer = nextActionTimer;
         }
     }
 }
@@ -1690,25 +1732,33 @@ static void intro_cutscene_peach_lakitu_scene(struct MarioState *m) {
 #endif
 
 static void intro_cutscene_raise_pipe(struct MarioState *m) {
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+
     sIntroWarpPipeObj->oPosY = camera_approach_f32_symmetric(sIntroWarpPipeObj->oPosY, 260.0f, 10.0f);
 
-    if (m->actionTimer == 0) {
+    if (prevActionTimer == 0) {
         play_sound(SOUND_MENU_EXIT_PIPE, sIntroWarpPipeObj->header.gfx.cameraToObject);
     }
 
-    if (m->actionTimer++ == TIMER_RAISE_PIPE) {
+    if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, TIMER_RAISE_PIPE + 1)) {
         m->vel[1] = 60.0f;
         advance_cutscene_step(m);
+    } else {
+        m->actionTimer = nextActionTimer;
     }
 }
 #undef TIMER_RAISE_PIPE
 
 static void intro_cutscene_jump_out_of_pipe(struct MarioState *m) {
-    if (m->actionTimer == 25) {
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+
+    if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, 25)) {
         gHudDisplay.flags = HUD_DISPLAY_DEFAULT;
     }
 
-    if (m->actionTimer++ >= 118) {
+    if (prevActionTimer >= 118) {
         m->marioObj->header.gfx.node.flags |= GRAPH_RENDER_ACTIVE;
 
 #ifdef VERSION_EU
@@ -1731,8 +1781,11 @@ static void intro_cutscene_jump_out_of_pipe(struct MarioState *m) {
             play_sound(SOUND_MARIO_HAHA, m->marioObj->header.gfx.cameraToObject);
 #endif
             advance_cutscene_step(m);
+            return;
         }
     }
+
+    m->actionTimer = nextActionTimer;
 }
 
 static void intro_cutscene_land_outside_pipe(struct MarioState *m) {
@@ -2461,6 +2514,9 @@ enum {
 };
 
 static s32 act_end_peach_cutscene(struct MarioState *m) {
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+
     switch (m->actionArg) {
         case END_PEACH_CUTSCENE_MARIO_FALLING:
             end_peach_cutscene_mario_falling(m);
@@ -2503,7 +2559,7 @@ static s32 act_end_peach_cutscene(struct MarioState *m) {
             break;
     }
 
-    m->actionTimer++;
+    m->actionTimer = nextActionTimer;
 
     sEndCutsceneVp.vp.vscale[0] = 640;
     sEndCutsceneVp.vp.vscale[1] = 360;
@@ -2527,6 +2583,8 @@ static s32 act_end_peach_cutscene(struct MarioState *m) {
 static s32 act_credits_cutscene(struct MarioState *m) {
     s32 width;
     s32 height;
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
 
     m->statusForCamera->cameraEvent = CAM_EVENT_START_CREDITS;
     // checks if Mario is underwater (JRB, DDD, SA, etc.)
@@ -2541,14 +2599,14 @@ static s32 act_credits_cutscene(struct MarioState *m) {
         m->particleFlags |= PARTICLE_BUBBLE;
     } else {
         set_mario_animation(m, MARIO_ANIM_FIRST_PERSON);
-        if (m->actionTimer > 0) {
+        if (prevActionTimer > 0) {
             stop_and_set_height_to_floor(m);
         }
     }
 
-    if (m->actionTimer >= TIMER_CREDITS_SHOW) {
+    if (prevActionTimer >= TIMER_CREDITS_SHOW) {
         if (m->actionState < 40) {
-            m->actionState += 2;
+            m->actionState = mario_increment_timer_u16(m->actionState, 40);
         }
 
         width = m->actionState * 640 / 100;
@@ -2564,24 +2622,28 @@ static s32 act_credits_cutscene(struct MarioState *m) {
         override_viewport_and_clip(&sEndCutsceneVp, 0, 0, 0, 0);
     }
 
-    if (m->actionTimer == TIMER_CREDITS_PROGRESS) {
+    if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, TIMER_CREDITS_PROGRESS)) {
         reset_cutscene_msg_fade();
     }
 
-    if (m->actionTimer >= TIMER_CREDITS_PROGRESS) {
+    if (prevActionTimer >= TIMER_CREDITS_PROGRESS) {
         sDispCreditsEntry = gCurrCreditsEntry;
     }
 
-    if (m->actionTimer++ == TIMER_CREDITS_WARP) {
+    if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, TIMER_CREDITS_WARP + 1)) {
         level_trigger_warp(m, 24);
     }
 
     m->marioObj->header.gfx.angle[1] += (gCurrCreditsEntry->unk02 & 0xC0) << 8;
+    m->actionTimer = nextActionTimer;
 
     return FALSE;
 }
 
 static s32 act_end_waving_cutscene(struct MarioState *m) {
+    u16 prevActionTimer = m->actionTimer;
+    u16 nextActionTimer = mario_increment_timer_u16(prevActionTimer, 0xFFFF);
+
     if (m->actionState == 0) {
         m->statusForCamera->cameraEvent = CAM_EVENT_START_END_WAVING;
 
@@ -2612,9 +2674,11 @@ static s32 act_end_waving_cutscene(struct MarioState *m) {
     m->marioObj->header.gfx.pos[0] -= 60.0f;
     m->marioBodyState->handState = MARIO_HAND_RIGHT_OPEN;
 
-    if (m->actionTimer++ == 300) {
+    if (mario_timer_crossed_u16(prevActionTimer, nextActionTimer, 301)) {
         level_trigger_warp(m, WARP_OP_CREDITS_END);
     }
+
+    m->actionTimer = nextActionTimer;
 
     return FALSE;
 }

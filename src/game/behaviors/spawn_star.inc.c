@@ -53,21 +53,22 @@ void bhv_star_spawn_init(void) {
 }
 
 void bhv_star_spawn_loop(void) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     switch (o->oAction) {
         case 0:
             o->oFaceAngleYaw += 0x1000;
-            if (o->oTimer > 20)
+            if (nextTimer > 20)
                 o->oAction = 1;
             break;
 
         case 1:
             obj_move_xyz_using_fvel_and_yaw(o);
             o->oStarSpawnUnkFC += o->oVelY;
-            o->oPosY = o->oStarSpawnUnkFC + sins((o->oTimer * 0x8000) / 30) * 400.0f;
+            o->oPosY = o->oStarSpawnUnkFC + sins((nextTimer * 0x8000) / 30) * 400.0f;
             o->oFaceAngleYaw += 0x1000;
             spawn_object(o, MODEL_NONE, bhvSparkleSpawn);
             cur_obj_play_sound_1(SOUND_ENV_STAR);
-            if (o->oTimer == 30) {
+            if (obj_timer_value_crossed_u32(o->oTimer, nextTimer, 30)) {
                 o->oAction = 2;
                 o->oForwardVel = 0;
                 play_power_star_jingle(TRUE);
@@ -75,14 +76,14 @@ void bhv_star_spawn_loop(void) {
             break;
 
         case 2:
-            if (o->oTimer < 20)
-                o->oVelY = 20 - o->oTimer;
+            if (nextTimer < 20)
+                o->oVelY = 20 - nextTimer;
             else
                 o->oVelY = -10.0f;
 
             spawn_object(o, MODEL_NONE, bhvSparkleSpawn);
             obj_move_xyz_using_fvel_and_yaw(o);
-            o->oFaceAngleYaw = o->oFaceAngleYaw - o->oTimer * 0x10 + 0x1000;
+            o->oFaceAngleYaw = o->oFaceAngleYaw - nextTimer * 0x10 + 0x1000;
             cur_obj_play_sound_1(SOUND_ENV_STAR);
 
             if (o->oPosY < o->oHomeY) {
@@ -95,7 +96,7 @@ void bhv_star_spawn_loop(void) {
 
         case 3:
             o->oFaceAngleYaw += 0x800;
-            if (o->oTimer == 20) {
+            if (obj_timer_value_crossed_u32(o->oTimer, nextTimer, 20)) {
                 gObjCutsceneDone = TRUE;
                 clear_time_stop_flags(TIME_STOP_ENABLED | TIME_STOP_MARIO_AND_DOORS);
                 o->activeFlags &= ~ACTIVE_FLAG_INITIATED_TIME_STOP;
@@ -159,6 +160,7 @@ void bhv_hidden_red_coin_star_init(void) {
 }
 
 void bhv_hidden_red_coin_star_loop(void) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     gRedCoinsCollected = o->oHiddenStarTriggerCounter;
     switch (o->oAction) {
         case 0:
@@ -167,7 +169,7 @@ void bhv_hidden_red_coin_star_loop(void) {
             break;
 
         case 1:
-            if (o->oTimer > 2) {
+            if (nextTimer > 2) {
                 spawn_red_coin_cutscene_star(o->oPosX, o->oPosY, o->oPosZ);
                 spawn_mist_particles();
                 o->activeFlags = ACTIVE_FLAG_DEACTIVATED;

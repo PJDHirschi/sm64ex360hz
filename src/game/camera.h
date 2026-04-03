@@ -329,8 +329,10 @@ struct TransitionInfo
     /*0x0A*/ s16 focYaw;
     /*0x0C*/ f32 focDist;
     /*0x10*/ s32 framesLeft;
-    /*0x14*/ Vec3f marioPos;
-    /*0x20*/ u8 pad; // for the structs to align, there has to be an extra unused variable here. type is unknown.
+    /*0x14*/ f32 timeLeft;
+    /*0x18*/ f32 duration;
+    /*0x1C*/ Vec3f marioPos;
+    /*0x28*/ u8 pad; // for the structs to align, there has to be an extra unused variable here. type is unknown.
 };
 
 /**
@@ -482,6 +484,8 @@ struct ModeTransitionInfo
     s16 lastMode;
     s16 max;
     s16 frame;
+    f32 durationSeconds;
+    f32 elapsedSeconds;
     struct LinearTransitionPoint transitionStart;
     struct LinearTransitionPoint transitionEnd;
 };

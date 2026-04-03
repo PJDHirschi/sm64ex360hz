@@ -634,17 +634,22 @@ void obj_spawn_yellow_coins(struct Object *obj, s8 nCoins) {
  * Controls whether certain objects should flicker/when to despawn.
  */
 s32 obj_flicker_and_disappear(struct Object *obj, s16 lifeSpan) {
-    if (obj->oTimer < lifeSpan) {
+    u32 prevTimer = obj->oTimer;
+    u32 nextTimer = obj_increment_timer_for_object_u32(obj, prevTimer, 0xFFFFFFFF);
+    u32 vanishTime = (u32) lifeSpan;
+    u32 flickerEndTime = vanishTime + 40;
+
+    if (nextTimer < vanishTime) {
         return FALSE;
     }
 
-    if (obj->oTimer < lifeSpan + 40) {
-        if (obj->oTimer % 2 != 0) {
+    if (nextTimer < flickerEndTime) {
+        if (nextTimer % 2 != 0) {
             obj->header.gfx.node.flags |= GRAPH_RENDER_INVISIBLE;
         } else {
             obj->header.gfx.node.flags &= ~GRAPH_RENDER_INVISIBLE;
         }
-    } else {
+    } else if (obj_timer_value_crossed_u32(prevTimer, nextTimer, flickerEndTime)) {
         obj->activeFlags = ACTIVE_FLAG_DEACTIVATED;
         return TRUE;
     }
@@ -735,8 +740,9 @@ void obj_check_floor_death(s16 collisionFlags, struct Surface *floor) {
  */
 s32 obj_lava_death(void) {
     struct Object *deathSmoke;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
 
-    if (o->oTimer >= 31) {
+    if (nextTimer >= 31) {
         o->activeFlags = ACTIVE_FLAG_DEACTIVATED;
         return TRUE;
     } else {
@@ -744,7 +750,7 @@ s32 obj_lava_death(void) {
         o->oPosY -= 10.0f;
     }
 
-    if ((o->oTimer % 8) == 0) {
+    if ((nextTimer % 8) == 0) {
         cur_obj_play_sound_2(SOUND_OBJ_BULLY_EXPLODE_2);
         deathSmoke = spawn_object(o, MODEL_SMOKE, bhvBobombBullyDeathSmoke);
         deathSmoke->oPosX += random_float() * 20.0f;

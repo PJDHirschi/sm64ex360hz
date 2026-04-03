@@ -5,6 +5,7 @@
 
 #include "area.h"
 #include "engine/math_util.h"
+#include "game_init.h"
 #include "level_update.h"
 #include "levels/castle_inside/header.h"
 #include "levels/ending/header.h"
@@ -152,7 +153,10 @@ Gfx *geo_exec_flying_carpet_create(s32 callContext, struct GraphNode *node, UNUS
             col = n % 3;
 
             x = sp64[n * 4 + 0];
-            y = round_float(sins(sFlyingCarpetRippleTimer + (row << 12) + (col << 14)) * 20.0);
+        y = round_float(sins((s16) (sFlyingCarpetRippleTimer - (1.0f - gRenderInterpolationFactor)
+                                           * 0x400)
+                             + (row << 12) + (col << 14))
+                        * 20.0);
             z = sp64[n * 4 + 1];
             tx = sp64[n * 4 + 2];
             ty = sp64[n * 4 + 3];
@@ -174,12 +178,14 @@ Gfx *geo_exec_flying_carpet_create(s32 callContext, struct GraphNode *node, UNUS
         gSPEndDisplayList(displayListHead);
 
         curGraphNodeObject = (struct Object *) gCurGraphNodeObject;
-        if (gMarioObject->platform == curGraphNodeObject) {
-            gFlyingCarpetState = FLYING_CARPET_MOVING_WITH_MARIO;
-        } else if (curGraphNodeObject->oForwardVel != 0.0) {
-            gFlyingCarpetState = FLYING_CARPET_MOVING_WITHOUT_MARIO;
-        } else {
-            gFlyingCarpetState = FLYING_CARPET_IDLE;
+        if (sPrevAreaTimer != sCurAreaTimer) {
+            if (gMarioObject->platform == curGraphNodeObject) {
+                gFlyingCarpetState = FLYING_CARPET_MOVING_WITH_MARIO;
+            } else if (curGraphNodeObject->oForwardVel != 0.0) {
+                gFlyingCarpetState = FLYING_CARPET_MOVING_WITHOUT_MARIO;
+            } else {
+                gFlyingCarpetState = FLYING_CARPET_IDLE;
+            }
         }
     }
 

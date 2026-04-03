@@ -159,7 +159,7 @@ s32 act_idle(struct MarioState *m) {
                     m->actionState = 0;
                 } else {
                     // If Mario hasn't turned his head 10 times yet, stay idle instead of going to sleep.
-                    m->actionTimer++;
+                    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 10);
                     if (m->actionTimer < 10) {
                         m->actionState = 0;
                     }
@@ -295,7 +295,7 @@ s32 act_sleeping(struct MarioState *m) {
             }
 
             if (is_anim_at_end(m)) {
-                m->actionTimer++;
+                m->actionTimer = mario_increment_timer_u16(m->actionTimer, 46);
                 if (m->actionTimer > 45) {
                     m->actionState++;
                 }
@@ -353,7 +353,7 @@ s32 act_waking_up(struct MarioState *m) {
         return set_mario_action(m, ACT_BEGIN_SLIDING, 0);
     }
 
-    m->actionTimer++;
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 21);
 
     if (m->actionTimer > 20) {
         return set_mario_action(m, ACT_IDLE, 0);
@@ -797,6 +797,7 @@ s32 act_stop_crawling(struct MarioState *m) {
 s32 act_shockwave_bounce(struct MarioState *m) {
     s16 sp1E;
     f32 sp18;
+    u16 prevActionTimer;
 
     if (m->marioObj->oInteractStatus & 0x10) {
         queue_rumble_data(70, 40);
@@ -810,7 +811,9 @@ s32 act_shockwave_bounce(struct MarioState *m) {
         }
     }
 
-    if (++m->actionTimer == 0x30) {
+    prevActionTimer = m->actionTimer;
+    m->actionTimer = mario_increment_timer_u16(m->actionTimer, 0x30);
+    if (mario_timer_crossed_u16(prevActionTimer, m->actionTimer, 0x30)) {
         return set_mario_action(m, ACT_IDLE, 0);
     }
 
@@ -1000,8 +1003,13 @@ s32 act_air_throw_land(struct MarioState *m) {
         return set_mario_action(m, ACT_FREEFALL, 0);
     }
 
-    if (++m->actionTimer == 4) {
+    {
+        u16 prevActionTimer = m->actionTimer;
+
+        m->actionTimer = mario_increment_timer_u16(m->actionTimer, 4);
+        if (mario_timer_crossed_u16(prevActionTimer, m->actionTimer, 4)) {
         mario_throw_held_object(m);
+        }
     }
 
     landing_step(m, MARIO_ANIM_THROW_LIGHT_OBJECT, ACT_IDLE);

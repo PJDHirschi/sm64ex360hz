@@ -162,6 +162,8 @@ void hoot_act_ascent(f32 xPrev, f32 zPrev) {
     if (o->oTimer >= 29) {
         cur_obj_play_sound_1(SOUND_ENV_WIND2);
         o->header.gfx.unk38.animFrame = 1;
+        obj_sync_anim_frame_assist(o);
+        obj_sync_anim_frame_assist(o);
     }
 
     if (o->oPosY > 6500.0f)

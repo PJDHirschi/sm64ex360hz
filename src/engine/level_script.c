@@ -869,10 +869,15 @@ struct LevelCommand *level_script_execute(struct LevelCommand *cmd) {
     }
 
     profiler_log_thread5_time(LEVEL_SCRIPT_EXECUTE);
-    init_render_image();
-    render_game();
-    end_master_display_list();
-    alloc_display_list(0);
+    if (!should_render_gameplay_each_frame()) {
+        f32 prevRenderInterpolationFactor = gRenderInterpolationFactor;
+        init_render_image();
+        gRenderInterpolationFactor = 1.0f;
+        render_game();
+        gRenderInterpolationFactor = prevRenderInterpolationFactor;
+        end_master_display_list();
+        alloc_display_list(0);
+    }
 
     return sCurrentCmd;
 }

@@ -51,6 +51,13 @@ void koopa_shell_spawn_sparkles(f32 a) {
     sp1C->oPosY += a;
 }
 
+static void sync_koopa_shell_gfx_transform(struct Object *shell) {
+    obj_set_gfx_pos_from_pos(shell);
+    shell->header.gfx.angle[0] = 0;
+    shell->header.gfx.angle[1] = shell->oFaceAngleYaw & 0xFFFF;
+    shell->header.gfx.angle[2] = 0;
+}
+
 void bhv_koopa_shell_loop(void) {
     struct Surface *sp34;
     obj_set_hitbox(o, &sKoopaShellHitbox);
@@ -59,8 +66,13 @@ void bhv_koopa_shell_loop(void) {
         case 0:
             cur_obj_update_floor_and_walls();
             cur_obj_if_hit_wall_bounce_away();
-            if (o->oInteractStatus & INT_STATUS_INTERACTED)
+            if (o->oInteractStatus & INT_STATUS_INTERACTED) {
                 o->oAction++;
+                obj_copy_pos(o, gMarioObject);
+                o->oFaceAngleYaw = gMarioObject->oMoveAngleYaw;
+                sync_koopa_shell_gfx_transform(o);
+                geo_sync_object_interpolation_state(o);
+            }
             o->oFaceAngleYaw += 0x1000;
             cur_obj_move_standard(-20);
             koopa_shell_spawn_sparkles(10.0f);
@@ -78,6 +90,7 @@ void bhv_koopa_shell_loop(void) {
             } else
                 koopa_shell_spawn_sparkles(10.0f);
             o->oFaceAngleYaw = gMarioObject->oMoveAngleYaw;
+            sync_koopa_shell_gfx_transform(o);
             if (o->oInteractStatus & INT_STATUS_STOP_RIDING) {
                 obj_mark_for_deletion(o);
                 spawn_mist_particles();

@@ -175,6 +175,7 @@ static void water_bomb_act_explode(void) {
  * Despawn after 100 frames.
  */
 static void water_bomb_act_shot_from_cannon(void) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
 
     static struct SpawnParticlesInfo sWaterBombCannonParticle = {
         /* behParam:        */ 0,
@@ -191,11 +192,11 @@ static void water_bomb_act_shot_from_cannon(void) {
         /* sizeRange:       */ 5.0f,
     };
 
-    if (o->oTimer > 100) {
+    if (nextTimer > 100) {
         obj_mark_for_deletion(o);
     } else {
-        if (o->oTimer < 7) {
-            if (o->oTimer == 1) {
+        if (nextTimer < 7) {
+            if (obj_timer_value_crossed_u32(o->oTimer, nextTimer, 1)) {
                 water_bomb_spawn_explode_particles(-20, 10, 30);
             }
             cur_obj_spawn_particles(&sWaterBombCannonParticle);

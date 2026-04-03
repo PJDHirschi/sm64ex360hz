@@ -8,6 +8,7 @@ s16 D_8032F2E4[] = { 0xE000, 0,      0,      0,      0x2000, 0,      0xE99A,
 
 void bhv_punch_tiny_triangle_loop(void) {
     s16 sp1E;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     if (o->oTimer == 0) {
         sp1E = o->oMoveAngleYaw;
         o->oCollisionParticleUnkF4 = 1.28f;
@@ -18,7 +19,7 @@ void bhv_punch_tiny_triangle_loop(void) {
     o->oAnimState = 5;
     cur_obj_scale(o->oCollisionParticleUnkF4);
     o->oCollisionParticleUnkF4 -= 0.2f;
-    if (gDebugInfo[4][0] + 6 < o->oTimer)
+    if ((u32) (gDebugInfo[4][0] + 6) < nextTimer)
         obj_mark_for_deletion(o);
 }
 

@@ -29,6 +29,9 @@
 
 #define WARP_OP_TRIGGERS_LEVEL_SELECT 0x10
 
+#define PLAY_MODE_NORMAL 0
+#define PLAY_MODE_PAUSED 2
+
 #define MARIO_SPAWN_DOOR_WARP             0x01
 #define MARIO_SPAWN_UNKNOWN_02            0x02
 #define MARIO_SPAWN_UNKNOWN_03            0x03

@@ -3,6 +3,7 @@
 #include "sm64.h"
 #include "gfx_dimensions.h"
 #include "audio/external.h"
+#include "behavior_data.h"
 #include "buffers/buffers.h"
 #include "gfx_dimensions.h"
 #include "buffers/gfx_output_buffer.h"
@@ -12,15 +13,29 @@
 #include "game_init.h"
 #include "main.h"
 #include "memory.h"
+#include "level_update.h"
+#include "mario_misc.h"
+#include "object_list_processor.h"
 #include "profiler.h"
 #include "save_file.h"
 #include "seq_ids.h"
 #include "sound_init.h"
 #include "print.h"
+#include "course_table.h"
+#include "level_table.h"
 #include "segment2.h"
 #include "segment_symbols.h"
 #include "thread6.h"
+#include "rendering_graph_node.h"
+#include <math.h>
 #include <prevent_bss_reordering.h>
+
+#ifdef _WIN32
+#include <SDL2/SDL.h>
+#else
+#include <SDL2/SDL.h>
+#endif
+
 #ifdef BETTERCAMERA
 #include "bettercamera.h"
 #endif
@@ -51,6 +66,22 @@ UNUSED u8 filler80339D30[0x90];
 
 int unused8032C690 = 0;
 u32 gGlobalTimer = 0;
+f32 gDeltaTime = FIXED_TIMESTEP;        // Current frame delta time (in seconds)
+f32 gGameTimeSeconds = 0.0f;           // Canonical gameplay clock
+f32 gPhysicsInterpolationFactor = 0.0f; // Interpolation between physics frames (0.0 to 1.0)
+f32 gRenderInterpolationFactor = 0.0f;   // Render-side interpolation factor (visual-only)
+
+// Fixed timestep accumulator system
+static f64 sPhysicsAccumulator = 0.0; // Accumulates time for fixed physics updates
+static f64 sLastFrameTime = 0.0;      // Last frame timestamp in seconds
+static f64 sLastPhysicsUpdateTime = 0.0;
+static const f64 MAX_FRAME_TIME =
+    0.05; // Maximum delta time (don't let frames drop below 20 FPS in physics)
+static const s32 MAX_PHYSICS_STEPS_PER_FRAME = 4;
+
+// Phase 5 Optimization: Framerate limiting (set to 0.0f for unlimited)
+static f32 sMaxFramerateFPS = 360.0f;
+static const f32 MIN_FRAME_TIME = 1.0f / 360.0f; // Minimum frame time for 360 FPS
 
 static u16 sCurrFBNum = 0;
 u16 frameBufferIndex = 0;
@@ -62,6 +93,9 @@ struct Controller *gPlayer3Controller = &gControllers[2];
 struct DemoInput *gCurrDemoInput = NULL; // demo input sequence
 u16 gDemoInputListID = 0;
 struct DemoInput gRecordedDemoInput = { 0 }; // possibly removed in EU. TODO: Check
+
+static struct LevelCommand *levelCommandAddr;
+static f64 get_current_time_seconds(void);
 
 /**
  * Initializes the Reality Display Processor (RDP).
@@ -102,7 +136,8 @@ void my_rdp_init(void) {
  */
 void my_rsp_init(void) {
     gSPClearGeometryMode(gDisplayListHead++, G_SHADE | G_SHADING_SMOOTH | G_CULL_BOTH | G_FOG
-                        | G_LIGHTING | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR | G_LOD);
+                                                 | G_LIGHTING | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR
+                                                 | G_LOD);
 
     gSPSetGeometryMode(gDisplayListHead++, G_SHADE | G_SHADING_SMOOTH | G_CULL_BACK | G_LIGHTING);
 
@@ -126,8 +161,7 @@ void clear_z_buffer(void) {
     gDPSetDepthImage(gDisplayListHead++, gPhysicalZBuffer);
 
     gDPSetColorImage(gDisplayListHead++, G_IM_FMT_RGBA, G_IM_SIZ_16b, SCREEN_WIDTH, gPhysicalZBuffer);
-    gDPSetFillColor(gDisplayListHead++,
-                    GPACK_ZDZ(G_MAXFBZ, 0) << 16 | GPACK_ZDZ(G_MAXFBZ, 0));
+    gDPSetFillColor(gDisplayListHead++, GPACK_ZDZ(G_MAXFBZ, 0) << 16 | GPACK_ZDZ(G_MAXFBZ, 0));
 
     gDPFillRectangle(gDisplayListHead++, 0, BORDER_HEIGHT, SCREEN_WIDTH - 1,
                      SCREEN_HEIGHT - 1 - BORDER_HEIGHT);
@@ -152,8 +186,7 @@ void clear_frame_buffer(s32 color) {
     gDPSetCycleType(gDisplayListHead++, G_CYC_FILL);
 
     gDPSetFillColor(gDisplayListHead++, color);
-    gDPFillRectangle(gDisplayListHead++,
-                     GFX_DIMENSIONS_RECT_FROM_LEFT_EDGE(0), BORDER_HEIGHT,
+    gDPFillRectangle(gDisplayListHead++, GFX_DIMENSIONS_RECT_FROM_LEFT_EDGE(0), BORDER_HEIGHT,
                      GFX_DIMENSIONS_RECT_FROM_RIGHT_EDGE(0) - 1, SCREEN_HEIGHT - BORDER_HEIGHT - 1);
 
     gDPPipeSync(gDisplayListHead++);
@@ -197,9 +230,9 @@ void draw_screen_borders(void) {
 #if BORDER_HEIGHT != 0
     gDPFillRectangle(gDisplayListHead++, GFX_DIMENSIONS_RECT_FROM_LEFT_EDGE(0), 0,
                      GFX_DIMENSIONS_RECT_FROM_RIGHT_EDGE(0) - 1, BORDER_HEIGHT - 1);
-    gDPFillRectangle(gDisplayListHead++,
-                     GFX_DIMENSIONS_RECT_FROM_LEFT_EDGE(0), SCREEN_HEIGHT - BORDER_HEIGHT,
-                     GFX_DIMENSIONS_RECT_FROM_RIGHT_EDGE(0) - 1, SCREEN_HEIGHT - 1);
+    gDPFillRectangle(gDisplayListHead++, GFX_DIMENSIONS_RECT_FROM_LEFT_EDGE(0),
+                     SCREEN_HEIGHT - BORDER_HEIGHT, GFX_DIMENSIONS_RECT_FROM_RIGHT_EDGE(0) - 1,
+                     SCREEN_HEIGHT - 1);
 #endif
 }
 
@@ -230,7 +263,7 @@ void create_task_structure(void) {
     gGfxSPTask->task.t.dram_stack_size = SP_DRAM_STACK_SIZE8;
     gGfxSPTask->task.t.output_buff = gGfxSPTaskOutputBuffer;
     gGfxSPTask->task.t.output_buff_size =
-        (u64 *)((u8 *) gGfxSPTaskOutputBuffer + sizeof(gGfxSPTaskOutputBuffer));
+        (u64 *) ((u8 *) gGfxSPTaskOutputBuffer + sizeof(gGfxSPTaskOutputBuffer));
     gGfxSPTask->task.t.data_ptr = (u64 *) &gGfxPool->buffer;
     gGfxSPTask->task.t.data_size = entries * sizeof(Gfx);
     gGfxSPTask->task.t.yield_data_ptr = (u64 *) gGfxSPTaskYieldBuffer;
@@ -259,9 +292,9 @@ void end_master_display_list(void) {
     create_task_structure();
 }
 
-//void draw_reset_bars(void) { // TARGET_64 only
-// Stubbed. Only N64 target uses this
-// }
+// void draw_reset_bars(void) { // TARGET_64 only
+//  Stubbed. Only N64 target uses this
+//  }
 
 void rendering_init(void) {
     gGfxPool = &gGfxPools[0];
@@ -275,7 +308,6 @@ void rendering_init(void) {
     send_display_list(&gGfxPool->spTask);
 
     frameBufferIndex++;
-    gGlobalTimer++;
 }
 
 void config_gfx_pool(void) {
@@ -306,7 +338,63 @@ void display_and_vsync(void) {
     if (++frameBufferIndex == 3) {
         frameBufferIndex = 0;
     }
+}
+
+/**
+ * Get current time in seconds with high precision using SDL
+ * Phase 3: For fixed timestep physics updates
+ * Phase 5 Optimization: Uses SDL performance counter (sub-microsecond precision)
+ * This avoids system clock jitter and provides reliable timing for the accumulator
+ */
+static f64 get_current_time_seconds(void) {
+    static u64 performance_frequency = 0;
+    if (performance_frequency == 0) {
+        performance_frequency = SDL_GetPerformanceFrequency();
+        if (performance_frequency == 0) {
+            performance_frequency = 1; // Fallback
+        }
+    }
+    return (f64) SDL_GetPerformanceCounter() / (f64) performance_frequency;
+}
+
+f32 game_time_frames_to_seconds(f32 frames) {
+    return frames / FRAMES_PER_SECOND;
+}
+
+f32 game_time_seconds_to_frames(f32 seconds) {
+    return seconds * FRAMES_PER_SECOND;
+}
+
+/**
+ * Execute one physics update at the fixed timestep
+ * Phase 3: Separate physics from rendering
+ * Phase 5 Optimization: Minimized overhead by running only essential systems
+ *
+ * Critical path: read_controller_inputs() → level_script_execute()
+ * This runs exactly once per 16.67ms (60 FPS), maintaining determinism
+ */
+static void execute_physics_update(f64 physicsUpdateTime) {
+    geo_prepare_frame_interpolation();
+    mario_snapshot_body_states();
+
+    // Set deltaTime to fixed timestep for physics calculations
+    // All physics code (gravity, timers, etc.) multiplies by this value
+    gDeltaTime = FIXED_TIMESTEP;
+    gGameTimeSeconds += gDeltaTime;
+    audio_game_loop_tick();
+
+    // Execute game logic at fixed 60 FPS
+    // Controller input is read and processed
+    read_controller_inputs();
+
+    // Main game loop: physics, collisions, AI, animations
+    // All use gDeltaTime (FIXED_TIMESTEP) for time-independent calculations
+    levelCommandAddr = level_script_execute(levelCommandAddr);
+    geo_capture_current_mario_root_state();
+    geo_finalize_animation_states();
+    geo_sync_animation_frame_assists();
     gGlobalTimer++;
+    sLastPhysicsUpdateTime = physicsUpdateTime;
 }
 
 // this function records distinct inputs over a 255-frame interval to RAM locations and was likely
@@ -557,9 +645,6 @@ void setup_game_memory(void) {
     load_segment_decompress(2, _segment2_mio0SegmentRomStart, _segment2_mio0SegmentRomEnd);
 }
 
-
-static struct LevelCommand *levelCommandAddr;
-
 // main game loop thread. runs forever as long as the game
 // continues.
 void thread5_game_loop(UNUSED void *arg) {
@@ -577,12 +662,72 @@ void thread5_game_loop(UNUSED void *arg) {
 
     play_music(SEQ_PLAYER_SFX, SEQUENCE_ARGS(0, SEQ_SOUND_PLAYER), 0);
     set_sound_mode(save_file_get_sound_mode());
+    sLastFrameTime = get_current_time_seconds();
+    sPhysicsAccumulator = FIXED_TIMESTEP;
+}
 
-    gGlobalTimer++;
+s32 should_render_gameplay_each_frame(void) {
+    s32 i;
+    const BehaviorScript *actSelectorBehavior = segmented_to_virtual(bhvActSelector);
+    const BehaviorScript *actSelectorStarBehavior = segmented_to_virtual(bhvActSelectorStarType);
+
+    for (i = 0; i < OBJECT_POOL_CAPACITY; i++) {
+        if (gObjectPool[i].activeFlags != ACTIVE_FLAG_DEACTIVATED
+            && (gObjectPool[i].behavior == actSelectorBehavior
+                || gObjectPool[i].behavior == actSelectorStarBehavior)) {
+            return FALSE;
+        }
+    }
+
+    // Keep intro/menu/title on the old path for stability, but allow real gameplay
+    // hubs to use the higher-refresh scene rebuild too.
+    return gCurrentArea != NULL
+           && sCurrPlayMode != PLAY_MODE_PAUSED
+           && (gCurrCourseNum != COURSE_NONE || gCurrLevelNum == LEVEL_CASTLE
+               || gCurrLevelNum == LEVEL_CASTLE_GROUNDS
+               || gCurrLevelNum == LEVEL_CASTLE_COURTYARD);
 }
 
 void game_loop_one_iteration(void) {
     profiler_log_thread5_time(THREAD5_START);
+
+    // ===== PHASE 3 + PHASE 5: FIXED TIMESTEP PHYSICS LOOP WITH INTERPOLATION =====
+    // Calculate actual elapsed time since last frame
+    f64 currentTime = get_current_time_seconds();
+    f64 deltaTime = currentTime - sLastFrameTime;
+
+    // Optional: Framerate limiting (Phase 5 optimization)
+    // If sMaxFramerateFPS is set, sleep to enforce the minimum frame time.
+    {
+        f32 effectiveMaxFPS = sMaxFramerateFPS;
+        if (sCurrPlayMode == PLAY_MODE_PAUSED) {
+            effectiveMaxFPS = FRAMES_PER_SECOND;
+        }
+        if (effectiveMaxFPS > 0.0f) {
+            f64 minFrameTime = 1.0 / effectiveMaxFPS;
+        if (deltaTime < minFrameTime) {
+            f64 remainingTime = minFrameTime - deltaTime;
+            if (remainingTime > 0.002) {
+                SDL_Delay((u32) ((remainingTime - 0.001) * 1000.0));
+            }
+            do {
+                currentTime = get_current_time_seconds();
+                deltaTime = currentTime - sLastFrameTime;
+            } while (deltaTime < minFrameTime);
+            currentTime = get_current_time_seconds();
+            deltaTime = currentTime - sLastFrameTime;
+        }
+        }
+    }
+    sLastFrameTime = currentTime;
+
+    // Clamp delta time to prevent "spiral of death" when frame rate drops catastrophically
+    if (deltaTime > MAX_FRAME_TIME) {
+        deltaTime = MAX_FRAME_TIME;
+    }
+
+    // Accumulate time for fixed physics updates
+    sPhysicsAccumulator += deltaTime;
 
     // if any controllers are plugged in, start read the data for when
     // read_controller_inputs is called later.
@@ -591,10 +736,43 @@ void game_loop_one_iteration(void) {
         osContStartReadData(&gSIEventMesgQueue);
     }
 
-    audio_game_loop_tick();
     config_gfx_pool();
-    read_controller_inputs();
-    levelCommandAddr = level_script_execute(levelCommandAddr);
+
+    // ===== FIXED UPDATE LOOP: Run physics at stable 60 FPS =====
+    // Execute multiple physics updates if needed (e.g., if rendering was slow),
+    // but keep the catch-up bounded to avoid spiraling on very slow frames.
+    s32 physicsSteps = 0;
+    while (sPhysicsAccumulator >= FIXED_TIMESTEP && physicsSteps < MAX_PHYSICS_STEPS_PER_FRAME) {
+        execute_physics_update(currentTime);
+        sPhysicsAccumulator -= FIXED_TIMESTEP;
+        physicsSteps++;
+    }
+    if (physicsSteps == MAX_PHYSICS_STEPS_PER_FRAME && sPhysicsAccumulator > FIXED_TIMESTEP) {
+        sPhysicsAccumulator = FIXED_TIMESTEP;
+    }
+
+    // ===== PHASE 5 OPTIMIZATION: Calculate interpolation factor for smooth rendering =====
+    // This factor (0.0 to 1.0) represents progress between the previous and current
+    // fixed-step gameplay snapshots. It must come from the fixed-step accumulator
+    // remainder rather than wall-clock time since the last simulation tick, otherwise
+    // multiple gameplay updates in one render frame collapse the blend back to 0.
+    gPhysicsInterpolationFactor = (f32) (sPhysicsAccumulator / FIXED_TIMESTEP);
+    if (gPhysicsInterpolationFactor < 0.0f) {
+        gPhysicsInterpolationFactor = 0.0f;
+    } else if (gPhysicsInterpolationFactor > 1.0f) {
+        gPhysicsInterpolationFactor = 1.0f;
+    }
+    gRenderInterpolationFactor = gPhysicsInterpolationFactor;
+
+    geo_advance_render_animation_time((f32) (deltaTime / FIXED_TIMESTEP));
+
+    if (should_render_gameplay_each_frame()) {
+        init_render_image();
+        render_game();
+        end_master_display_list();
+        alloc_display_list(0);
+    }
+
     display_and_vsync();
 
     // when debug info is enabled, print the "BUF %d" information.
@@ -603,4 +781,13 @@ void game_loop_one_iteration(void) {
         // amount of free space remaining.
         print_text_fmt_int(180, 20, "BUF %d", gGfxPoolEnd - (u8 *) gDisplayListHead);
     }
+}
+
+/**
+ * Phase 5 Optimization: Set maximum framerate (0.0f for unlimited)
+ * Used for testing or performance limiting on specific hardware
+ * Example: set_max_framerate(120.0f) limits rendering to 120 FPS
+ */
+void set_max_framerate(f32 maxFPS) {
+    sMaxFramerateFPS = maxFPS;
 }

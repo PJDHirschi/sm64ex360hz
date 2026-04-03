@@ -757,6 +757,7 @@ static s32 obj_handle_attacks(struct ObjectHitbox *hitbox, s32 attackedMarioActi
 }
 
 static void obj_act_knockback(UNUSED f32 baseScale) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     cur_obj_update_floor_and_walls();
 
     if (o->header.gfx.unk38.curAnim != NULL) {
@@ -766,7 +767,7 @@ static void obj_act_knockback(UNUSED f32 baseScale) {
     //! Dies immediately if above lava
     if ((o->oMoveFlags
          & (OBJ_MOVE_MASK_ON_GROUND | OBJ_MOVE_MASK_IN_WATER | OBJ_MOVE_HIT_WALL | OBJ_MOVE_ABOVE_LAVA))
-        || (o->oAction == OBJ_ACT_VERTICAL_KNOCKBACK && o->oTimer >= 9)) {
+        || (o->oAction == OBJ_ACT_VERTICAL_KNOCKBACK && nextTimer >= 9)) {
         obj_die_if_health_non_positive();
     }
 
@@ -775,6 +776,7 @@ static void obj_act_knockback(UNUSED f32 baseScale) {
 
 static void obj_act_squished(f32 baseScale) {
     f32 targetScaleY = baseScale * 0.3f;
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
 
     cur_obj_update_floor_and_walls();
 
@@ -785,7 +787,7 @@ static void obj_act_squished(f32 baseScale) {
     if (approach_f32_ptr(&o->header.gfx.scale[1], targetScaleY, baseScale * 0.14f)) {
         o->header.gfx.scale[0] = o->header.gfx.scale[2] = baseScale * 2.0f - o->header.gfx.scale[1];
 
-        if (o->oTimer >= 16) {
+        if (nextTimer >= 16) {
             obj_die_if_health_non_positive();
         }
     }
@@ -842,10 +844,11 @@ static s32 obj_check_attacks(struct ObjectHitbox *hitbox, s32 attackedMarioActio
 }
 
 static s32 obj_move_for_one_second(s32 endAction) {
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
     cur_obj_update_floor_and_walls();
     cur_obj_extend_animation_if_at_end();
 
-    if (o->oTimer > 30) {
+    if (nextTimer > 30) {
         o->oAction = endAction;
         return TRUE;
     }

@@ -789,13 +789,14 @@ s32 retrieve_animation_index(s32 frame, u16 **attributes) {
  * whether it plays forwards or backwards, and whether it stops or loops at
  * the end etc.
  */
-s16 geo_update_animation_frame(struct GraphNodeObject_sub *obj, s32 *accelAssist) {
+s16 geo_update_animation_frame(struct GraphNodeObject_sub *obj, s32 *accelAssist, s32 frameCount) {
     s32 result;
+    s32 wholeSpanFixed;
     struct Animation *anim;
 
     anim = obj->curAnim;
 
-    if (obj->animTimer == gAreaUpdateCounter || anim->flags & ANIM_FLAG_2) {
+    if (obj->animTimer == gAreaUpdateCounter || anim->flags & ANIM_FLAG_2 || frameCount <= 0) {
         if (accelAssist != NULL) {
             accelAssist[0] = obj->animFrameAccelAssist;
         }
@@ -805,30 +806,36 @@ s16 geo_update_animation_frame(struct GraphNodeObject_sub *obj, s32 *accelAssist
 
     if (anim->flags & ANIM_FLAG_FORWARD) {
         if (obj->animAccel) {
-            result = obj->animFrameAccelAssist - obj->animAccel;
+            result = obj->animFrameAccelAssist - obj->animAccel * frameCount;
         } else {
-            result = (obj->animFrame - 1) << 16;
+            result = ((s32) obj->animFrame - frameCount) << 16;
         }
 
-        if (GET_HIGH_S16_OF_32(result) < anim->unk06) {
-            if (anim->flags & ANIM_FLAG_NOLOOP) {
-                SET_HIGH_S16_OF_32(result, anim->unk06);
-            } else {
-                SET_HIGH_S16_OF_32(result, anim->unk08 - 1);
-            }
-        }
     } else {
         if (obj->animAccel != 0) {
-            result = obj->animFrameAccelAssist + obj->animAccel;
+            result = obj->animFrameAccelAssist + obj->animAccel * frameCount;
         } else {
-            result = (obj->animFrame + 1) << 16;
+            result = ((s32) obj->animFrame + frameCount) << 16;
         }
+    }
 
-        if (GET_HIGH_S16_OF_32(result) >= anim->unk08) {
-            if (anim->flags & ANIM_FLAG_NOLOOP) {
-                SET_HIGH_S16_OF_32(result, anim->unk08 - 1);
-            } else {
-                SET_HIGH_S16_OF_32(result, anim->unk06);
+    if (anim->flags & ANIM_FLAG_NOLOOP) {
+        if (GET_HIGH_S16_OF_32(result) < anim->unk06) {
+            SET_HIGH_S16_OF_32(result, anim->unk06);
+            result &= 0xFFFF0000;
+        } else if (GET_HIGH_S16_OF_32(result) >= anim->unk08) {
+            SET_HIGH_S16_OF_32(result, anim->unk08 - 1);
+            result = (result & 0xFFFF0000) | 0xFFFF;
+        }
+    } else {
+        wholeSpanFixed = (anim->unk08 - anim->unk06) << 16;
+
+        if (wholeSpanFixed > 0) {
+            while (GET_HIGH_S16_OF_32(result) < anim->unk06) {
+                result += wholeSpanFixed;
+            }
+            while (GET_HIGH_S16_OF_32(result) >= anim->unk08) {
+                result -= wholeSpanFixed;
             }
         }
     }
@@ -838,6 +845,51 @@ s16 geo_update_animation_frame(struct GraphNodeObject_sub *obj, s32 *accelAssist
     }
 
     return GET_HIGH_S16_OF_32(result);
+}
+
+s32 geo_get_animation_render_frame_fixed(struct GraphNodeObject_sub *obj, f32 interpolation) {
+    s32 currentFixed;
+    s32 deltaFixed;
+    s32 result;
+    s32 useAccelAssist;
+    struct Animation *anim;
+
+    if (obj == NULL) {
+        return 0;
+    }
+
+    anim = obj->curAnim;
+    if (anim == NULL || interpolation <= 0.0f || (anim->flags & ANIM_FLAG_2)) {
+        return (s32) obj->animFrame << 16;
+    }
+
+    useAccelAssist = (obj->animAccel != 0) && (GET_HIGH_S16_OF_32(obj->animFrameAccelAssist) == obj->animFrame);
+    currentFixed = useAccelAssist ? obj->animFrameAccelAssist : ((s32) obj->animFrame << 16);
+    if (useAccelAssist) {
+        deltaFixed = (anim->flags & ANIM_FLAG_FORWARD) ? -obj->animAccel : obj->animAccel;
+    } else {
+        deltaFixed = (anim->flags & ANIM_FLAG_FORWARD) ? -(1 << 16) : (1 << 16);
+    }
+
+    result = currentFixed + (s32) (deltaFixed * interpolation);
+
+    if (GET_HIGH_S16_OF_32(result) < anim->unk06) {
+        if (anim->flags & ANIM_FLAG_NOLOOP) {
+            SET_HIGH_S16_OF_32(result, anim->unk06);
+            result &= 0xFFFF0000;
+        } else {
+            result += (anim->unk08 - anim->unk06) << 16;
+        }
+    } else if (GET_HIGH_S16_OF_32(result) >= anim->unk08) {
+        if (anim->flags & ANIM_FLAG_NOLOOP) {
+            SET_HIGH_S16_OF_32(result, anim->unk08 - 1);
+            result = (result & 0xFFFF0000) | 0xFFFF;
+        } else {
+            result -= (anim->unk08 - anim->unk06) << 16;
+        }
+    }
+
+    return result;
 }
 
 /**

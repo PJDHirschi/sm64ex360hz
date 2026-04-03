@@ -6,7 +6,7 @@ void bhv_object_water_wave_init(void) {
 }
 
 void bhv_object_water_wave_loop(void) {
-    s32 globalTimer = gGlobalTimer;
-    if ((globalTimer % 16) == 0)
+    u32 nextTimer = obj_increment_timer_u32(o->oTimer, 0xFFFFFFFF);
+    if (nextTimer >= 16)
         o->activeFlags = ACTIVE_FLAG_DEACTIVATED;
 }
